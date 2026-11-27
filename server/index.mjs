@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url'
 
 // ───────────────────────── Configuração ─────────────────────────
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const HOST = process.env.API_HOST || '127.0.0.1'
-const PORT = Number(process.env.API_PORT || 8787)
+const DIST_DIR = path.resolve(__dirname, '..', 'dist')
+const HOST = process.env.API_HOST || '0.0.0.0'
+const PORT = Number(process.env.PORT || process.env.API_PORT || 8787)
 const IPTV_USER_AGENT = process.env.IPTV_USER_AGENT || 'IPTVSmartersPro'
 // Muitos provedores IPTV usam certificado inválido. Por padrão o NEXA TV aceita (como antes);
 // defina STRICT_TLS=1 para exigir certificados válidos.
@@ -23,6 +24,25 @@ const MAX_M3U_BYTES = 150 * 1024 * 1024
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
 const MAX_REDIRECTS = 5
 const VERSION = '2.0.0'
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.webmanifest': 'application/manifest+json'
+}
 
 const httpsAgent = new https.Agent({ rejectUnauthorized: STRICT_TLS, keepAlive: true })
 const httpAgent = new http.Agent({ keepAlive: true })
@@ -96,6 +116,50 @@ async function readJsonBody(req) {
   }
   const text = Buffer.concat(chunks).toString('utf8')
   try { return JSON.parse(text || '{}') } catch { throw new ApiError('JSON inválido na requisição.') }
+}
+
+// ───────────────────────── Arquivos Estáticos (Front-end Vite) ─────────────────────────
+function serveStaticFrontend(req, res, pathname) {
+  let cleanPath = '/'
+  try {
+    cleanPath = decodeURIComponent(pathname)
+  } catch {
+    return json(req, res, 400, { error: 'Caminho inválido.' })
+  }
+
+  const relativePath = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '')
+  const candidatePath = path.resolve(DIST_DIR, relativePath)
+
+  // Proteção contra Path Traversal
+  if (!candidatePath.startsWith(DIST_DIR + path.sep) && candidatePath !== DIST_DIR) {
+    return json(req, res, 403, { error: 'Acesso negado.' })
+  }
+
+  let fileToServe = candidatePath
+  try {
+    const stat = fs.statSync(fileToServe)
+    if (stat.isDirectory()) fileToServe = path.join(fileToServe, 'index.html')
+  } catch {
+    // Fallback SPA: rotas do React Router entregam o index.html
+    fileToServe = path.join(DIST_DIR, 'index.html')
+  }
+
+  if (!fs.existsSync(fileToServe)) {
+    return json(req, res, 404, { error: 'Build do front-end não encontrado (pasta dist ausente).' })
+  }
+
+  const ext = path.extname(fileToServe).toLowerCase()
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream'
+  const isAsset = fileToServe.includes(`${path.sep}assets${path.sep}`)
+  const cacheControl = isAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
+
+  const stat = fs.statSync(fileToServe)
+  res.writeHead(200, {
+    'content-type': contentType,
+    'content-length': stat.size,
+    'cache-control': cacheControl
+  })
+  fs.createReadStream(fileToServe).pipe(res)
 }
 
 // ───────────────────────── Cliente HTTP para o provedor ─────────────────────────
@@ -358,6 +422,14 @@ function buildSeriesDetails(raw, sid, seriesId) {
 // ───────────────────────── Rotas ─────────────────────────
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
+
+  // Rotas de front-end (não começam com /api/)
+  if (!u.pathname.startsWith('/api/')) {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return serveStaticFrontend(req, res, u.pathname)
+    }
+    return json(req, res, 405, { error: 'Método não permitido.' })
+  }
 
   if (!requestAllowed(req)) return json(req, res, 403, { error: 'Origem não permitida.' })
 
