@@ -1,0 +1,503 @@
+import http from 'node:http'
+import https from 'node:https'
+import zlib from 'node:zlib'
+import fs from 'node:fs'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { pipeline } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+
+// ───────────────────────── Configuração ─────────────────────────
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const HOST = process.env.API_HOST || '127.0.0.1'
+const PORT = Number(process.env.API_PORT || 8787)
+const IPTV_USER_AGENT = process.env.IPTV_USER_AGENT || 'IPTVSmartersPro'
+// Muitos provedores IPTV usam certificado inválido. Por padrão o NEXA TV aceita (como antes);
+// defina STRICT_TLS=1 para exigir certificados válidos.
+const STRICT_TLS = process.env.STRICT_TLS === '1'
+const DATA_DIR = process.env.NEXA_DATA_DIR || path.join(__dirname, 'data')
+const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json')
+const EXTRA_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean)
+const MAX_API_BYTES = 250 * 1024 * 1024
+const MAX_M3U_BYTES = 150 * 1024 * 1024
+const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
+const MAX_REDIRECTS = 5
+const VERSION = '2.0.0'
+
+const httpsAgent = new https.Agent({ rejectUnauthorized: STRICT_TLS, keepAlive: true })
+const httpAgent = new http.Agent({ keepAlive: true })
+
+class ApiError extends Error {
+  constructor(message, status = 400) { super(message); this.status = status }
+}
+
+// ───────────────────────── Sessões Xtream ─────────────────────────
+// As credenciais ficam somente aqui (disco local, server/data/sessions.json) e nunca no navegador.
+const sessions = new Map()
+
+function loadSessions() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'))
+    for (const [id, s] of Object.entries(raw)) {
+      if (/^[a-f0-9]{48}$/.test(id) && s && s.server && s.username) sessions.set(id, s)
+    }
+  } catch { /* primeira execução */ }
+}
+
+function saveSessions() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true })
+    const tmp = `${SESSIONS_FILE}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(sessions)), { mode: 0o600 })
+    fs.renameSync(tmp, SESSIONS_FILE)
+  } catch (e) {
+    console.warn('Aviso: não foi possível gravar as sessões em disco:', e.message)
+  }
+}
+
+// ───────────────────────── Segurança de origem ─────────────────────────
+function requestAllowed(req) {
+  const site = req.headers['sec-fetch-site']
+  if (site === 'cross-site') return false
+  const origin = req.headers.origin
+  if (!origin) return true
+  if (EXTRA_ORIGINS.includes(origin)) return true
+  try {
+    const o = new URL(origin)
+    const hostHeader = String(req.headers.host || '').replace(/:\d+$/, '')
+    return o.hostname === hostHeader || ['localhost', '127.0.0.1', '[::1]'].includes(o.hostname)
+  } catch { return false }
+}
+
+function corsHeaders(req) {
+  const origin = req.headers.origin
+  if (origin && requestAllowed(req)) return { 'access-control-allow-origin': origin, vary: 'Origin' }
+  return {}
+}
+
+function json(req, res, status, data) {
+  const body = JSON.stringify(data)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    'cache-control': 'no-store',
+    ...corsHeaders(req)
+  })
+  res.end(body)
+}
+
+async function readJsonBody(req) {
+  const chunks = []
+  let size = 0
+  for await (const c of req) {
+    size += c.length
+    if (size > 65536) throw new ApiError('Requisição muito grande.', 413)
+    chunks.push(c)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  try { return JSON.parse(text || '{}') } catch { throw new ApiError('JSON inválido na requisição.') }
+}
+
+// ───────────────────────── Cliente HTTP para o provedor ─────────────────────────
+function describeNetError(err) {
+  const code = err && err.code
+  if (code === 'ENOTFOUND') return 'Servidor não encontrado. Confira o endereço informado.'
+  if (code === 'ECONNREFUSED') return 'Conexão recusada pelo servidor do provedor.'
+  if (code === 'ECONNRESET') return 'A conexão com o provedor foi interrompida.'
+  if (code === 'ETIMEDOUT') return 'Tempo esgotado ao conectar ao provedor.'
+  return err && err.message ? err.message : 'Falha ao falar com o provedor.'
+}
+
+function openUpstream(targetUrl, { headers = {}, redirects = MAX_REDIRECTS, timeoutMs = 30000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let parsed
+    try { parsed = new URL(targetUrl) } catch { return reject(new ApiError('URL inválida.')) }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return reject(new ApiError('Protocolo não permitido.'))
+    const isHttps = parsed.protocol === 'https:'
+    const req = (isHttps ? https : http).get(parsed, {
+      headers: { 'User-Agent': IPTV_USER_AGENT, Accept: '*/*', ...headers },
+      agent: isHttps ? httpsAgent : httpAgent,
+      timeout: timeoutMs
+    }, res => {
+      const code = res.statusCode || 0
+      if (code >= 300 && code < 400 && res.headers.location) {
+        res.resume()
+        if (redirects <= 0) return reject(new ApiError('Muitos redirecionamentos do provedor.', 502))
+        let next
+        try { next = new URL(res.headers.location, parsed).toString() } catch { return reject(new ApiError('Redirecionamento inválido.', 502)) }
+        return openUpstream(next, { headers, redirects: redirects - 1, timeoutMs }).then(resolve, reject)
+      }
+      req.setTimeout(0) // timeout só vale para conectar; transmissões longas não podem expirar
+      resolve({ res, finalUrl: parsed.toString() })
+    })
+    req.on('timeout', () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })))
+    req.on('error', err => reject(new ApiError(describeNetError(err), 502)))
+  })
+}
+
+async function requestText(url, { timeoutMs = 60000, maxBytes = MAX_API_BYTES } = {}) {
+  const { res } = await openUpstream(url, { headers: { Accept: 'application/json, text/plain, */*', 'Accept-Encoding': 'gzip' } })
+  if ((res.statusCode || 0) >= 400) { res.resume(); throw new ApiError(`Provedor respondeu HTTP ${res.statusCode}.`, 502) }
+  let stream = res
+  if (/gzip/i.test(String(res.headers['content-encoding'] || ''))) {
+    stream = zlib.createGunzip()
+    pipeline(res, stream, () => {})
+  }
+  const timer = setTimeout(() => res.destroy(new Error('Tempo esgotado ao baixar dados do provedor.')), timeoutMs)
+  const chunks = []
+  let size = 0
+  try {
+    for await (const c of stream) {
+      size += c.length
+      if (size > maxBytes) { res.destroy(); throw new ApiError('Resposta do provedor grande demais.', 502) }
+      chunks.push(c)
+    }
+  } catch (e) {
+    if (e instanceof ApiError) throw e
+    throw new ApiError(describeNetError(e), 502)
+  } finally { clearTimeout(timer) }
+  return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')
+}
+
+async function xtreamApi(session, action, extraParams = {}) {
+  const u = new URL('/player_api.php', session.server)
+  u.searchParams.set('username', session.username)
+  u.searchParams.set('password', session.password)
+  if (action) u.searchParams.set('action', action)
+  for (const [k, v] of Object.entries(extraParams)) if (v != null && v !== '') u.searchParams.set(k, String(v))
+  const text = await requestText(u.toString())
+  try { return JSON.parse(text) } catch { throw new ApiError('O provedor retornou uma resposta inválida.', 502) }
+}
+
+// ───────────────────────── Proxy de mídia (HLS / TS / MP4) ─────────────────────────
+const proxyUrl = abs => `/api/proxy/live?url=${encodeURIComponent(abs)}`
+
+// Reescreve playlists HLS para que playlists filhas, segmentos, chaves e mapas passem pelo proxy.
+export function rewriteHls(text, baseUrl) {
+  const toAbs = ref => {
+    if (/^data:/i.test(ref)) return null
+    try { return new URL(ref, baseUrl).toString() } catch { return null }
+  }
+  return text.split(/\r?\n/).map(line => {
+    const t = line.trim()
+    if (!t) return line
+    if (t.startsWith('#')) {
+      return line.replace(/URI="([^"]+)"/gi, (m, uri) => { const a = toAbs(uri); return a ? `URI="${proxyUrl(a)}"` : m })
+    }
+    const a = toAbs(t)
+    return a ? proxyUrl(a) : line
+  }).join('\n')
+}
+
+async function readLimited(stream, maxBytes) {
+  const chunks = []
+  let size = 0
+  for await (const c of stream) {
+    size += c.length
+    if (size > maxBytes) { stream.destroy(); throw new ApiError('Playlist grande demais.', 502) }
+    chunks.push(c)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function streamMedia(req, res, targetUrl, fallbackUrl = null) {
+  const urls = [targetUrl, fallbackUrl].filter(Boolean)
+  const reqHeaders = req.headers.range ? { Range: req.headers.range } : {}
+  let upstream = null
+  let lastError = null
+
+  for (let i = 0; i < urls.length; i++) {
+    const isLast = i === urls.length - 1
+    try {
+      const r = await openUpstream(urls[i], { headers: reqHeaders })
+      const code = r.res.statusCode || 0
+      if (!isLast && (code === 401 || code === 403 || code === 404 || code >= 500)) { r.res.resume(); continue }
+      upstream = r
+      break
+    } catch (e) {
+      lastError = e
+      if (isLast) break
+    }
+  }
+
+  if (!upstream) {
+    if (!res.headersSent) json(req, res, lastError && lastError.status ? lastError.status : 502, { error: lastError ? lastError.message : 'Falha ao acessar o provedor.' })
+    return
+  }
+
+  const up = upstream.res
+  const status = up.statusCode || 200
+  const closeUpstream = () => { if (!res.writableFinished) up.destroy() }
+  res.on('close', closeUpstream)
+
+  if (status >= 400) {
+    up.resume()
+    res.writeHead(status, { 'cache-control': 'no-store', ...corsHeaders(req) })
+    res.end()
+    return
+  }
+
+  const contentType = String(up.headers['content-type'] || '').toLowerCase()
+  let pathname = ''
+  try { pathname = new URL(upstream.finalUrl).pathname.toLowerCase() } catch { /* ignore */ }
+  const looksLikePlaylist = /mpegurl/.test(contentType) || pathname.endsWith('.m3u8')
+
+  if (looksLikePlaylist) {
+    try {
+      const text = await readLimited(up, MAX_PLAYLIST_BYTES)
+      const out = text.trimStart().startsWith('#EXTM3U') ? rewriteHls(text, upstream.finalUrl) : text
+      const buf = Buffer.from(out, 'utf8')
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'content-length': buf.length, 'cache-control': 'no-store', ...corsHeaders(req) })
+      res.end(buf)
+    } catch (e) {
+      if (!res.headersSent) json(req, res, e.status || 502, { error: e.message })
+      else res.destroy()
+    }
+    return
+  }
+
+  const headers = { 'cache-control': 'no-store', 'content-type': up.headers['content-type'] || 'video/mp2t', ...corsHeaders(req) }
+  for (const h of ['content-length', 'content-range', 'accept-ranges']) if (up.headers[h]) headers[h] = up.headers[h]
+  res.writeHead(status, headers)
+  up.on('error', () => res.destroy())
+  up.pipe(res)
+}
+
+// ───────────────────────── Helpers do catálogo ─────────────────────────
+const arr = x => (Array.isArray(x) ? x : [])
+const cleanExt = raw => String(raw || 'mp4').replace(/^\./, '').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'mp4'
+const str = v => (v == null ? undefined : String(v).trim() || undefined)
+
+function formatExpiration(expDate) {
+  const n = Number(expDate)
+  if (!n || !Number.isFinite(n)) return null
+  return new Date(n * 1000).toLocaleDateString('pt-BR')
+}
+
+function normalizeServer(raw) {
+  let s = String(raw || '').trim().replace(/\/+$/, '')
+  if (!s) throw new ApiError('Informe o endereço do servidor.')
+  if (!/^https?:\/\//i.test(s)) s = `http://${s}`
+  let u
+  try { u = new URL(s) } catch { throw new ApiError('Endereço do servidor inválido.') }
+  return u.origin
+}
+
+function findOrCreateSession(creds) {
+  for (const [id, s] of sessions) {
+    if (s.server === creds.server && s.username === creds.username && s.password === creds.password) return id
+  }
+  const sid = crypto.randomBytes(24).toString('hex')
+  sessions.set(sid, creds)
+  return sid
+}
+
+function buildSeriesDetails(raw, sid, seriesId) {
+  const info = raw && raw.info ? raw.info : {}
+  const rawEpisodes = raw && raw.episodes ? raw.episodes : {}
+  const episodesBySeason = {}
+
+  const pushEp = (seasonKey, ep) => {
+    if (!ep || ep.id == null) return
+    const season = Number(ep.season ?? seasonKey) || 1
+    const key = String(season)
+    if (!episodesBySeason[key]) episodesBySeason[key] = []
+    const ext = cleanExt(ep.container_extension)
+    const epInfo = ep.info || {}
+    const num = Number(ep.episode_num)
+    episodesBySeason[key].push({
+      id: String(ep.id),
+      season,
+      episodeNum: Number.isFinite(num) && num > 0 ? num : episodesBySeason[key].length + 1,
+      title: str(ep.title) || str(epInfo.name) || `Ep. ${ep.episode_num ?? episodesBySeason[key].length + 1}`,
+      plot: str(epInfo.plot),
+      duration: str(epInfo.duration),
+      rating: str(epInfo.rating),
+      airDate: str(epInfo.releasedate || epInfo.air_date),
+      cover: str(epInfo.movie_image),
+      extension: ext,
+      url: `/api/media/${sid}/series/${ep.id}.${ext}`
+    })
+  }
+
+  if (Array.isArray(rawEpisodes)) rawEpisodes.forEach(ep => pushEp(ep && ep.season, ep))
+  else Object.entries(rawEpisodes).forEach(([k, list]) => arr(list).forEach(ep => pushEp(k, ep)))
+
+  const seasonNumbers = Object.keys(episodesBySeason).map(Number).sort((a, b) => a - b)
+  for (const n of seasonNumbers) episodesBySeason[String(n)].sort((a, b) => a.episodeNum - b.episodeNum)
+
+  const seasons = seasonNumbers.map(n => {
+    const meta = arr(raw && raw.seasons).find(s => Number(s.season_number) === n) || {}
+    return {
+      seasonNumber: n,
+      name: str(meta.name) || `Temporada ${n}`,
+      overview: str(meta.overview),
+      cover: str(meta.cover),
+      airDate: str(meta.air_date),
+      episodeCount: episodesBySeason[String(n)].length
+    }
+  })
+
+  const backdrop = Array.isArray(info.backdrop_path) ? info.backdrop_path[0] : info.backdrop_path
+  return {
+    seriesId: String(seriesId),
+    name: str(info.name) || `Série ${seriesId}`,
+    cover: str(info.cover),
+    backdrop: str(backdrop),
+    plot: str(info.plot),
+    genre: str(info.genre),
+    cast: str(info.cast),
+    director: str(info.director),
+    releaseDate: str(info.releaseDate || info.release_date || info.releasedate),
+    rating: str(info.rating || info.rating_5based),
+    seasons,
+    episodesBySeason
+  }
+}
+
+// ───────────────────────── Rotas ─────────────────────────
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
+
+  if (!requestAllowed(req)) return json(req, res, 403, { error: 'Origem não permitida.' })
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      ...corsHeaders(req),
+      'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+      'access-control-allow-headers': 'Content-Type, Range'
+    })
+    res.end()
+    return
+  }
+
+  try {
+    if (req.method === 'GET' && u.pathname === '/api/health') {
+      return json(req, res, 200, { ok: true, service: 'NEXA TV API', version: VERSION, sessions: sessions.size })
+    }
+
+    if (req.method === 'GET' && u.pathname === '/api/proxy/live') {
+      const target = u.searchParams.get('url')
+      if (!target) return json(req, res, 400, { error: 'URL ausente.' })
+      return await streamMedia(req, res, target, null)
+    }
+
+    if (req.method === 'GET' && u.pathname === '/api/proxy/m3u') {
+      const target = u.searchParams.get('url')
+      if (!target) return json(req, res, 400, { error: 'URL ausente.' })
+      const text = await requestText(target, { timeoutMs: 120000, maxBytes: MAX_M3U_BYTES })
+      const buf = Buffer.from(text, 'utf8')
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-length': buf.length, 'cache-control': 'no-store', ...corsHeaders(req) })
+      res.end(buf)
+      return
+    }
+
+    const mediaMatch = u.pathname.match(/^\/api\/media\/([a-f0-9]{48})\/(live|movie|series)\/([A-Za-z0-9_-]+)(?:\.([A-Za-z0-9]{1,8}))?$/)
+    if (req.method === 'GET' && mediaMatch) {
+      const [, sid, kind, id, ext] = mediaMatch
+      const session = sessions.get(sid)
+      if (!session) return json(req, res, 401, { error: 'Sessão Xtream expirada. Conecte novamente em Minhas listas.' })
+      const safeExt = (ext || (kind === 'live' ? 'ts' : 'mp4')).toLowerCase()
+      const base = `${session.server}/${kind}/${encodeURIComponent(session.username)}/${encodeURIComponent(session.password)}/${id}`
+      if (kind === 'live') {
+        const fallbackExt = safeExt === 'm3u8' ? 'ts' : 'm3u8'
+        return await streamMedia(req, res, `${base}.${safeExt}`, `${base}.${fallbackExt}`)
+      }
+      return await streamMedia(req, res, `${base}.${safeExt}`, null)
+    }
+
+    if (req.method === 'POST' && u.pathname === '/api/xtream/connect') {
+      const b = await readJsonBody(req)
+      if (typeof b.username !== 'string' || typeof b.password !== 'string' || !b.username.trim() || !b.password) {
+        throw new ApiError('Preencha usuário e senha.')
+      }
+      const creds = { server: normalizeServer(b.server), username: b.username.trim(), password: b.password }
+
+      const account = await xtreamApi(creds, '')
+      if (!account || !account.user_info || String(account.user_info.auth) !== '1') {
+        return json(req, res, 401, { error: 'Autenticação recusada pelo provedor. Confira usuário e senha.' })
+      }
+
+      const [lc, live, mc, movies, sc, series] = await Promise.all([
+        xtreamApi(creds, 'get_live_categories').catch(() => []),
+        xtreamApi(creds, 'get_live_streams').catch(() => []),
+        xtreamApi(creds, 'get_vod_categories').catch(() => []),
+        xtreamApi(creds, 'get_vod_streams').catch(() => []),
+        xtreamApi(creds, 'get_series_categories').catch(() => []),
+        xtreamApi(creds, 'get_series').catch(() => [])
+      ])
+
+      const sid = findOrCreateSession(creds)
+      saveSessions()
+
+      const catMap = list => new Map(arr(list).map(c => [String(c.category_id), c.category_name]))
+      const liveCats = catMap(lc), movieCats = catMap(mc), seriesCats = catMap(sc)
+      const out = []
+
+      arr(live).forEach((x, i) => out.push({
+        id: `xt-live-${x.stream_id}-${i}`, streamId: String(x.stream_id), sessionId: sid, name: x.name,
+        group: liveCats.get(String(x.category_id)) || 'Outros', logo: x.stream_icon || undefined,
+        url: `/api/media/${sid}/live/${x.stream_id}.ts`, kind: 'live', categoryId: String(x.category_id ?? '')
+      }))
+      arr(movies).forEach((x, i) => out.push({
+        id: `xt-movie-${x.stream_id}-${i}`, streamId: String(x.stream_id), sessionId: sid, name: x.name,
+        group: movieCats.get(String(x.category_id)) || 'Outros', logo: x.stream_icon || undefined,
+        url: `/api/media/${sid}/movie/${x.stream_id}.${cleanExt(x.container_extension)}`, kind: 'movie',
+        extension: cleanExt(x.container_extension), rating: str(x.rating)
+      }))
+      arr(series).forEach((x, i) => out.push({
+        id: `xt-series-${x.series_id}-${i}`, streamId: String(x.series_id), sessionId: sid, name: x.name,
+        group: seriesCats.get(String(x.category_id)) || 'Outros', logo: x.cover || undefined,
+        url: '', kind: 'series', plot: str(x.plot), rating: str(x.rating), genre: str(x.genre), year: str(x.releaseDate || x.release_date)
+      }))
+
+      return json(req, res, 200, {
+        sessionId: sid, items: out,
+        liveCount: arr(live).length, movieCount: arr(movies).length, seriesCount: arr(series).length,
+        accountStatus: account.user_info.status || 'desconhecido',
+        expiration: formatExpiration(account.user_info.exp_date)
+      })
+    }
+
+    const seriesMatch = u.pathname.match(/^\/api\/xtream\/series\/([a-f0-9]{48})\/([A-Za-z0-9_-]+)$/)
+    if (req.method === 'GET' && seriesMatch) {
+      const [, sid, seriesId] = seriesMatch
+      const session = sessions.get(sid)
+      if (!session) return json(req, res, 401, { error: 'Sessão Xtream expirada. Conecte novamente em Minhas listas.' })
+      const raw = await xtreamApi(session, 'get_series_info', { series_id: seriesId })
+      return json(req, res, 200, buildSeriesDetails(raw, sid, seriesId))
+    }
+
+    const sessionMatch = u.pathname.match(/^\/api\/xtream\/session\/([a-f0-9]{48})$/)
+    if (req.method === 'DELETE' && sessionMatch) {
+      const removed = sessions.delete(sessionMatch[1])
+      if (removed) saveSessions()
+      return json(req, res, 200, { ok: true, removed })
+    }
+
+    return json(req, res, 404, { error: 'Rota não encontrada.' })
+  } catch (e) {
+    if (!res.headersSent) json(req, res, e instanceof ApiError ? e.status : 500, { error: e.message || 'Erro interno.' })
+    else res.destroy()
+  }
+})
+
+server.on('error', err => {
+  if (err && err.code === 'EADDRINUSE') {
+    console.error(`❌ A porta ${PORT} já está em uso. Feche o outro processo ou defina API_PORT (ex.: API_PORT=8788).`)
+    process.exit(1)
+  }
+  console.error('Erro no servidor:', err)
+})
+process.on('uncaughtException', err => console.error('Erro não tratado:', err))
+process.on('unhandledRejection', err => console.error('Promise rejeitada:', err))
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  loadSessions()
+  server.listen(PORT, HOST, () => {
+    console.log(`✅ NEXA TV API v${VERSION} ON: http://${HOST}:${PORT}`)
+    if (!STRICT_TLS) console.log('ℹ️  TLS permissivo (certificados inválidos de provedores são aceitos). Use STRICT_TLS=1 para exigir certificados válidos.')
+  })
+}
+
+export { server, sessions }

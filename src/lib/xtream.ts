@@ -1,0 +1,108 @@
+import type { MediaItem, SeriesDetails } from '../types'
+
+export type XtreamCredentials = { server: string; username: string; password: string }
+
+export type XtreamCatalog = {
+  sessionId: string
+  items: MediaItem[]
+  liveCount: number
+  movieCount: number
+  seriesCount: number
+  accountStatus: string
+  expiration: string | null
+}
+
+const BACKEND_DOWN = 'Não foi possível acessar o backend NEXA TV (porta 8787). Confirme se o servidor está rodando (npm run dev).'
+
+export async function connectXtream(input: XtreamCredentials): Promise<XtreamCatalog> {
+  const rawServer = input.server.trim().replace(/\/+$/, '')
+  if (!rawServer) {
+    throw new Error('Informe o endereço do servidor.')
+  }
+  const server = /^https?:\/\//i.test(rawServer) ? rawServer : `http://${rawServer}`
+
+  if (!input.username.trim() || !input.password) {
+    throw new Error('Preencha usuário e senha.')
+  }
+
+  let response: Response
+  try {
+    response = await fetch('/api/xtream/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        server,
+        username: input.username.trim(),
+        password: input.password
+      }),
+      signal: AbortSignal.timeout(150000)
+    })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new Error('O provedor demorou muito para responder a lista completa. Tente novamente.')
+    }
+    throw new Error(BACKEND_DOWN)
+  }
+
+  const data = (await response.json().catch(() => ({}))) as XtreamCatalog & { error?: string }
+  if (!response.ok) {
+    throw new Error(data.error || `Falha na conexão (HTTP ${response.status}).`)
+  }
+  return data
+}
+
+export async function fetchSeriesDetails(
+  sessionId: string,
+  seriesId: string
+): Promise<SeriesDetails> {
+  if (!sessionId || !seriesId) {
+    throw new Error('Sessão ou identificador da série ausente.')
+  }
+
+  let response: Response
+  try {
+    response = await fetch(
+      `/api/xtream/series/${encodeURIComponent(sessionId)}/${encodeURIComponent(seriesId)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(45000)
+      }
+    )
+  } catch {
+    throw new Error('Falha de comunicação ao buscar temporadas e episódios da série. Verifique sua conexão e o backend.')
+  }
+
+  const data = (await response.json().catch(() => ({}))) as SeriesDetails & { error?: string }
+  if (!response.ok) {
+    throw new Error(data.error || `Não foi possível carregar os detalhes da série (HTTP ${response.status}).`)
+  }
+  return data
+}
+
+
+// Remove do backend as credenciais guardadas para esta sessão (ao excluir a lista).
+export async function removeXtreamSession(sessionId: string): Promise<void> {
+  if (!/^[a-f0-9]{48}$/.test(sessionId)) return
+  try {
+    await fetch(`/api/xtream/session/${sessionId}`, { method: 'DELETE', signal: AbortSignal.timeout(8000) })
+  } catch {
+    /* backend offline: nada a limpar agora */
+  }
+}
+
+// Baixa uma lista M3U pelo backend (evita bloqueio de CORS e de User-Agent do provedor).
+export async function fetchM3uViaBackend(url: string): Promise<string> {
+  let response: Response
+  try {
+    response = await fetch(`/api/proxy/m3u?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(130000) })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') throw new Error('A lista demorou demais para baixar.')
+    throw new Error(BACKEND_DOWN)
+  }
+  if (!response.ok) {
+    const data = (await response.json().catch(() => ({}))) as { error?: string }
+    throw new Error(data.error || `Não foi possível baixar a lista (HTTP ${response.status}).`)
+  }
+  return response.text()
+}

@@ -1,0 +1,36 @@
+{
+  "name": "nexa-tv",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:server\" \"npm:vite\"",
+    "build": "tsc -b && vite build",
+    "preview": "concurrently -k -n api,web \"npm:server\" \"vite preview --host 127.0.0.1\"",
+    "server": "node server/index.mjs",
+    "vite": "vite --host 127.0.0.1",
+    "typecheck": "tsc -b",
+    "test": "npm run test:m3u && npm run test:server",
+    "test:server": "node --test scripts/test-server.mjs",
+    "test:m3u": "node --test scripts/test-m3u.mjs"
+  },
+  "dependencies": {
+    "hls.js": "^1.5.18",
+    "lucide-react": "^0.468.0",
+    "mpegts.js": "^1.8.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "concurrently": "^9.1.2"
+  },
+  "description": "NEXA TV — player IPTV (React + Vite) com backend proxy Xtream/HLS",
+  "engines": {
+    "node": ">=18.17"
+  }
+}

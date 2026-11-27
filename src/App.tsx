@@ -1,0 +1,528 @@
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Tv, Film, Clapperboard, Search, Plus, Settings, Heart, Play,
+  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck
+} from 'lucide-react'
+import { groupSeriesItems, parseM3U } from './lib/m3u'
+import { connectXtream, fetchM3uViaBackend, removeXtreamSession } from './lib/xtream'
+import { loadFavorites, loadPlaylists, newId, saveFavorites, savePlaylists } from './lib/storage'
+import type { MediaItem, Playlist, SeriesDetails, SeriesEpisode } from './types'
+import Player from './components/Player'
+import SeriesModal from './components/SeriesModal'
+
+type Page = 'home' | 'live' | 'movies' | 'series' | 'favorites' | 'settings' | 'search'
+
+const APP_VERSION = 'v2.0.0'
+
+type ActiveEpisodeContext = {
+  details: SeriesDetails
+  episode: SeriesEpisode
+  seriesItem: MediaItem
+}
+
+const nav: { id: Page; label: string; icon: typeof Tv }[] = [
+  { id: 'home', label: 'Início', icon: MonitorPlay },
+  { id: 'live', label: 'TV ao vivo', icon: Tv },
+  { id: 'movies', label: 'Filmes', icon: Film },
+  { id: 'series', label: 'Séries', icon: Clapperboard },
+  { id: 'favorites', label: 'Favoritos', icon: Heart },
+  { id: 'settings', label: 'Minhas listas', icon: Settings }
+]
+
+function extractSessionIdFromPlaylist(playlist?: Playlist): string | undefined {
+  if (!playlist) return undefined
+  if (playlist.sessionId) return playlist.sessionId
+  for (const item of playlist.items) {
+    if (item.sessionId) return item.sessionId
+    const match = item.url?.match(/\/api\/media\/([a-f0-9]{48})\//)
+    if (match) return match[1]
+  }
+  return undefined
+}
+
+// Toda URL externa (http/https) passa pelo proxy local: contorna CORS, User-Agent, redirecionamentos e HLS.
+function buildPlayableItem(item: MediaItem): MediaItem {
+  if (/^https?:\/\//i.test(item.url)) {
+    return { ...item, url: `/api/proxy/live?url=${encodeURIComponent(item.url)}` }
+  }
+  return item
+}
+
+export default function App() {
+  const [page, setPage] = useState<Page>('home')
+  const [playlists, setPlaylists] = useState<Playlist[]>([])
+  const [favorites, setFavorites] = useState<string[]>(loadFavorites)
+  const [active, setActive] = useState<MediaItem | null>(null)
+  const [episodeContext, setEpisodeContext] = useState<ActiveEpisodeContext | null>(null)
+  const [selectedSeries, setSelectedSeries] = useState<MediaItem | null>(null)
+  const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
+  const [visibleCount, setVisibleCount] = useState(60)
+  const [group, setGroup] = useState('Todas')
+  const [message, setMessage] = useState('')
+  const [mobileMenu, setMobileMenu] = useState(false)
+  const [connectingXtream, setConnectingXtream] = useState(false)
+  const [importingUrl, setImportingUrl] = useState(false)
+  const [listName, setListName] = useState('')
+  const [m3uUrl, setM3uUrl] = useState('')
+  const [xtream, setXtream] = useState({ server: '', username: '', password: '' })
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const allItems = useMemo(() => playlists.flatMap(p => groupSeriesItems(p.items, p.id.slice(0, 8))), [playlists])
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites])
+
+  const seriesSessionMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const pl of playlists) {
+      const sid = extractSessionIdFromPlaylist(pl)
+      if (!sid) continue
+      for (const item of pl.items) {
+        if (item.kind === 'series') map.set(item.id, sid)
+      }
+    }
+    return map
+  }, [playlists])
+
+  useEffect(() => {
+    let mounted = true
+    loadPlaylists().then(items => { if (mounted) setPlaylists(items) })
+    return () => { mounted = false }
+  }, [])
+
+  useEffect(() => { setVisibleCount(60) }, [page, deferredQuery, group])
+
+  // Avisos fora da tela "Minhas listas" aparecem como toast e somem sozinhos.
+  useEffect(() => {
+    if (!message || page === 'settings') return
+    const timer = setTimeout(() => setMessage(''), 7000)
+    return () => clearTimeout(timer)
+  }, [message, page])
+
+  const filtered = useMemo(() => {
+    let items = allItems
+    if (page === 'live') items = items.filter(i => i.kind === 'live')
+    if (page === 'movies') items = items.filter(i => i.kind === 'movie')
+    if (page === 'series') items = items.filter(i => i.kind === 'series')
+    if (page === 'favorites') items = items.filter(i => favoriteSet.has(i.id))
+    // page === 'search' busca em todos os tipos
+    if (group !== 'Todas' && (page === 'live' || page === 'movies' || page === 'series')) {
+      items = items.filter(i => i.group === group)
+    }
+    if (deferredQuery.trim()) {
+      const q = deferredQuery.trim().toLocaleLowerCase()
+      items = items.filter(i => i.name.toLocaleLowerCase().includes(q))
+    }
+    return items
+  }, [allItems, page, favoriteSet, group, deferredQuery])
+
+  const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
+
+  const groups = useMemo(() => {
+    const targetKind = page === 'movies' ? 'movie' : page === 'series' ? 'series' : 'live'
+    return ['Todas', ...Array.from(new Set(allItems.filter(i => i.kind === targetKind).map(i => i.group))).sort()]
+  }, [allItems, page])
+
+  const counts = useMemo(() => allItems.reduce((acc, item) => {
+    if (item.kind === 'live') acc.live++
+    else if (item.kind === 'movie') acc.movies++
+    else if (item.kind === 'series') acc.series++
+    return acc
+  }, { live: 0, movies: 0, series: 0 }), [allItems])
+
+  function persist(next: Playlist[]) {
+    setPlaylists(next)
+    void savePlaylists(next).catch(() => setMessage('Não foi possível salvar a biblioteca.'))
+  }
+
+  function handleSearchChange(value: string) {
+    setQuery(value)
+    if (selectedSeries) setSelectedSeries(null)
+    if (value.trim() && (page === 'home' || page === 'settings')) setPage('search')
+    else if (!value.trim() && page === 'search') setPage('home')
+  }
+
+  function addPlaylist(name: string, source: string, items: MediaItem[], sessionId?: string, id?: string) {
+    if (!items.length) { setMessage('Nenhum conteúdo válido foi encontrado nesta lista.'); return }
+    const playlist: Playlist = { id: id || newId(), name: name || 'Minha lista', source, addedAt: Date.now(), sessionId, items }
+    persist([...playlists, playlist])
+    setMessage(`${items.length} itens importados com sucesso.`)
+    setSelectedSeries(null)
+    setPage('live')
+  }
+
+  async function importFile(file?: File) {
+    if (!file) return
+    try {
+      const content = await file.text()
+      const pid = newId()
+      addPlaylist(listName || file.name.replace(/\.[^.]+$/, ''), file.name, parseM3U(content, pid.slice(0, 8)), undefined, pid)
+      setListName('')
+    } catch {
+      setMessage('Não foi possível ler o arquivo selecionado.')
+    }
+  }
+
+  async function importUrl() {
+    const url = m3uUrl.trim()
+    if (!url || importingUrl) return
+    if (!/^https?:\/\//i.test(url)) { setMessage('Informe um endereço completo, começando com http:// ou https://.'); return }
+    setImportingUrl(true)
+    setMessage('Baixando e processando a lista...')
+    try {
+      let content: string
+      try {
+        content = await fetchM3uViaBackend(url)
+      } catch (backendError) {
+        // Plano B: direto do navegador (só funciona se o servidor liberar CORS).
+        try {
+          const response = await fetch(url)
+          if (!response.ok) throw new Error('HTTP')
+          content = await response.text()
+        } catch {
+          throw backendError
+        }
+      }
+      const pid = newId()
+      addPlaylist(listName || 'Lista por URL', url, parseM3U(content, pid.slice(0, 8)), undefined, pid)
+      setM3uUrl(''); setListName('')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Não foi possível buscar a lista. Baixe o arquivo M3U e importe-o pelo computador.')
+    } finally {
+      setImportingUrl(false)
+    }
+  }
+
+  async function importXtream() {
+    if (connectingXtream) return
+    if (!xtream.server.trim() || !xtream.username.trim() || !xtream.password) {
+      setMessage('Preencha servidor, usuário e senha para continuar.')
+      return
+    }
+    setConnectingXtream(true)
+    setMessage('Validando acesso e consultando canais, filmes e séries...')
+    try {
+      const catalog = await connectXtream(xtream)
+      addPlaylist(`Xtream — ${xtream.username.trim()}`, xtream.server.trim().replace(/\/$/, ''), catalog.items, catalog.sessionId)
+      setMessage(`Conexão concluída: ${catalog.liveCount} canais, ${catalog.movieCount} filmes e ${catalog.seriesCount} séries encontrados. Conta: ${catalog.accountStatus}${catalog.expiration ? ` · Validade: ${catalog.expiration}` : ''}.`)
+      setXtream({ server: '', username: '', password: '' })
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Não foi possível concluir a conexão Xtream.')
+    } finally {
+      setConnectingXtream(false)
+    }
+  }
+
+  function toggleFavorite(item: MediaItem) {
+    const next = favorites.includes(item.id) ? favorites.filter(id => id !== item.id) : [...favorites, item.id]
+    setFavorites(next)
+    saveFavorites(next)
+  }
+
+  function removePlaylist(id: string) {
+    const target = playlists.find(p => p.id === id)
+    const next = playlists.filter(p => p.id !== id)
+    const sid = extractSessionIdFromPlaylist(target)
+    if (sid && !next.some(p => extractSessionIdFromPlaylist(p) === sid)) void removeXtreamSession(sid)
+    persist(next)
+    setSelectedSeries(null)
+    setMessage('Lista removida.')
+  }
+
+  function handleSelectMedia(item: MediaItem) {
+    if (item.kind === 'series') {
+      if (item.embeddedSeries || item.streamId) { setSelectedSeries(item); return }
+      if (item.url) { setEpisodeContext(null); setActive(buildPlayableItem(item)); return }
+    }
+    setEpisodeContext(null)
+    setActive(buildPlayableItem(item))
+  }
+
+  function handlePlaySeriesEpisode(playableEpisode: MediaItem, ctx: { details: SeriesDetails; episode: SeriesEpisode }) {
+    if (!selectedSeries) return
+    setEpisodeContext({ details: ctx.details, episode: ctx.episode, seriesItem: selectedSeries })
+    setActive(buildPlayableItem(playableEpisode))
+  }
+
+  function handleSelectEpisodeFromPlayer(seasonNumber: number, episodeId: string) {
+    if (!episodeContext) return
+    const { details, seriesItem } = episodeContext
+    const ep = details.episodesBySeason[String(seasonNumber)]?.find(e => e.id === episodeId)
+    if (!ep) return
+    const playable = {
+      id: `xt-ep-${ep.id}`, streamId: ep.id, sessionId: seriesItem.sessionId || seriesSessionMap.get(seriesItem.id),
+      name: `${details.name || seriesItem.name} — T${String(ep.season).padStart(2, '0')}E${String(ep.episodeNum).padStart(2, '0')} · ${ep.title}`,
+      url: ep.url, group: `${seriesItem.group} · Temporada ${ep.season}`, logo: ep.cover || details.cover || seriesItem.logo,
+      kind: 'movie' as const, extension: ep.extension, plot: ep.plot
+    }
+    setEpisodeContext({ details, episode: ep, seriesItem })
+    setActive(buildPlayableItem(playable))
+  }
+
+  const nextEpisodeInfo = useMemo(() => {
+    if (!episodeContext) return null
+    const { details, episode } = episodeContext
+    const currentSeasonEpisodes = details.episodesBySeason[String(episode.season)] || []
+    const idx = currentSeasonEpisodes.findIndex(e => e.id === episode.id)
+    if (idx >= 0 && idx + 1 < currentSeasonEpisodes.length) return currentSeasonEpisodes[idx + 1]
+    const nextSeason = details.seasons.find(s => s.seasonNumber > episode.season)
+    if (nextSeason) {
+      const nextSeasonEps = details.episodesBySeason[String(nextSeason.seasonNumber)] || []
+      if (nextSeasonEps.length > 0) return nextSeasonEps[0]
+    }
+    return null
+  }, [episodeContext])
+
+  function playNextEpisode() {
+    if (!episodeContext || !nextEpisodeInfo) return
+    handleSelectEpisodeFromPlayer(nextEpisodeInfo.season, nextEpisodeInfo.id)
+  }
+
+  function navigateTo(target: Page) {
+    setPage(target)
+    setGroup('Todas')
+    setSelectedSeries(null)
+    setMobileMenu(false)
+  }
+
+  const title = selectedSeries ? selectedSeries.name : page === 'search' ? 'Resultados da busca' : nav.find(n => n.id === page)?.label || 'Início'
+  const featured = allItems.find(i => i.kind === 'live') || allItems[0]
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${mobileMenu ? 'open' : ''}`}>
+        <div className="brand"><div className="brand-mark">N</div><span>NEXA <b>TV</b></span><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)}><X /></button></div>
+        <div className="side-caption">MENU PRINCIPAL</div>
+        <nav>
+          {nav.map(item => (
+            <button key={item.id} className={`nav-item ${page === item.id && !selectedSeries ? 'selected' : ''}`} onClick={() => navigateTo(item.id)}>
+              <item.icon size={19} /><span>{item.label}</span>
+              {item.id === 'live' && counts.live > 0 && <small>{counts.live}</small>}
+              {item.id === 'series' && counts.series > 0 && <small>{counts.series}</small>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="status-card"><span className="status-dot" /><div><b>{playlists.length ? 'Player pronto' : 'Nenhuma lista'}</b><small>{playlists.length} lista(s) conectada(s)</small></div></div>
+          <div className="sidebar-foot">NEXA TV <span>{APP_VERSION}</span></div>
+        </div>
+      </aside>
+
+      {mobileMenu && <button className="scrim" onClick={() => setMobileMenu(false)} aria-label="Fechar menu" />}
+
+      <main className="main-content">
+        <header className="topbar">
+          <button className="mobile-menu icon-btn" onClick={() => setMobileMenu(true)}><Menu /></button>
+          <div className="breadcrumb">NEXA TV <span>/</span> {selectedSeries ? `Séries / ${selectedSeries.name}` : title}</div>
+          <div className="top-actions">
+            <div className="search-box">
+              <Search size={17} />
+              <input value={query} onChange={e => handleSearchChange(e.target.value)} placeholder="Buscar canais, filmes e séries..." />
+              {query && <button onClick={() => handleSearchChange('')} aria-label="Limpar busca"><X size={14} /></button>}
+            </div>
+            <button className="add-list-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
+          </div>
+        </header>
+
+        {selectedSeries ? (
+          <section className="page-wrap">
+            <SeriesModal
+              series={selectedSeries} sessionId={seriesSessionMap.get(selectedSeries.id)} isFavorite={favoriteSet.has(selectedSeries.id)}
+              onToggleFavorite={toggleFavorite} onPlayEpisode={handlePlaySeriesEpisode} onGoToSettings={() => navigateTo('settings')} onClose={() => setSelectedSeries(null)}
+            />
+          </section>
+        ) : (
+          <>
+            {page === 'home' && (
+              <section className="page-wrap">
+                <div className="hero">
+                  <div className="hero-content">
+                    <div className="eyebrow"><span className="live-dot" /> SUA CENTRAL DE ENTRETENIMENTO</div>
+                    <h1>Seu entretenimento.<br /><em>Suas telas.</em></h1>
+                    <p>Todos os seus canais, filmes e séries em uma experiência única.</p>
+                    <div className="hero-buttons">
+                      <button className="primary-btn" onClick={() => navigateTo('live')}><Play size={17} fill="currentColor" /> Explorar canais</button>
+                      <button className="secondary-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
+                    </div>
+                  </div>
+                  <div className="hero-art">
+                    <div className="orb orb-one" /><div className="orb orb-two" />
+                    <div className="screen-card">
+                      <div className="screen-top"><span /> <span /> <span /></div>
+                      <div className="screen-image"><Tv size={54} /><b>NEXA<span>TV</span></b></div>
+                      <div className="screen-lines"><i /><i /><i /></div>
+                    </div>
+                    <div className="floating-tag"><Radio size={15} /> AO VIVO</div>
+                  </div>
+                  <div className="hero-glow" />
+                </div>
+
+                <div className="stats-grid">
+                  <Stat icon={<Tv />} label="Canais ao vivo" value={counts.live} />
+                  <Stat icon={<Film />} label="Filmes" value={counts.movies} />
+                  <Stat icon={<Clapperboard />} label="Séries" value={counts.series} />
+                  <Stat icon={<ListVideo />} label="Listas conectadas" value={playlists.length} />
+                </div>
+
+                <SectionHeading title="Acesso rápido" subtitle="Continue de onde quiser." />
+                <div className="quick-grid">
+                  {[
+                    { label: 'TV ao vivo', desc: 'Explore seus canais', icon: <Tv />, page: 'live' as Page },
+                    { label: 'Filmes', desc: 'Sua biblioteca de filmes', icon: <Film />, page: 'movies' as Page },
+                    { label: 'Séries', desc: 'Temporadas e episódios', icon: <Clapperboard />, page: 'series' as Page },
+                    { label: 'Favoritos', desc: 'Seus conteúdos salvos', icon: <Heart />, page: 'favorites' as Page }
+                  ].map(x => (
+                    <button className="quick-card" key={x.label} onClick={() => navigateTo(x.page)}>
+                      <span className="quick-icon">{x.icon}</span><span><b>{x.label}</b><small>{x.desc}</small></span><span className="quick-arrow">↗</span>
+                    </button>
+                  ))}
+                </div>
+
+                <SectionHeading title="Adicionados recentemente" subtitle="Conteúdos disponíveis nas suas listas." />
+                {allItems.length ? <MediaGrid items={allItems.slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : <EmptyState onAdd={() => navigateTo('settings')} />}
+                {featured && <div className="home-note"><ShieldCheck size={17} /> Suas listas são armazenadas neste dispositivo. O NEXA TV não fornece canais ou conteúdos.</div>}
+              </section>
+            )}
+
+            {page !== 'home' && page !== 'settings' && (
+              <section className="page-wrap">
+                <div className="page-heading">
+                  <div>
+                    <div className="eyebrow">SUA BIBLIOTECA</div>
+                    <h1>{title}</h1>
+                    <p>
+                      {page === 'search' ? `Resultados para “${deferredQuery.trim()}” em canais, filmes e séries.` : page === 'live' ? 'Explore seus canais e categorias.' : page === 'series' ? 'Selecione uma série para escolher temporadas e episódios.' : page === 'favorites' ? 'Seus conteúdos favoritos em um só lugar.' : 'Descubra os conteúdos disponíveis nas suas listas.'}
+                    </p>
+                  </div>
+                  <div className="result-count">{filtered.length} conteúdo(s)</div>
+                </div>
+
+                {(page === 'live' || page === 'movies' || page === 'series') && groups.length > 1 && (
+                  <div className="category-row">
+                    {groups.map(g => (
+                      <button key={g} className={`category-chip ${group === g ? 'active' : ''}`} onClick={() => setGroup(g)}>{g}</button>
+                    ))}
+                  </div>
+                )}
+
+                {filtered.length ? (
+                  <>
+                    <MediaGrid items={visibleItems} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
+                    {visibleCount < filtered.length && (
+                      <button className="load-more-btn" onClick={() => setVisibleCount(n => Math.min(n + 60, filtered.length))}>
+                        Carregar mais ({Math.min(60, filtered.length - visibleCount)} de {filtered.length - visibleCount})
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div className="empty-state">
+                    <div className="empty-icon"><Tv /></div>
+                    <h3>Nenhum conteúdo encontrado</h3><p>Adicione uma lista IPTV ou ajuste sua busca.</p>
+                    <button className="primary-btn" onClick={() => navigateTo('settings')}><Plus size={16} /> Adicionar lista</button>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {page === 'settings' && (
+              <section className="page-wrap">
+                <div className="page-heading"><div><div className="eyebrow">CONFIGURAÇÃO</div><h1>Minhas listas</h1><p>Conecte listas que você tem autorização para utilizar.</p></div></div>
+                {message && <div className="notice"><span>{message}</span><button onClick={() => setMessage('')}><X size={16} /></button></div>}
+
+                <div className="settings-grid">
+                  <div className="settings-card">
+                    <div className="settings-card-head"><span className="settings-icon"><Upload /></span><div><h3>Importar arquivo M3U</h3><p>Selecione um arquivo .m3u ou .m3u8 do seu computador.</p></div></div>
+                    <label className="field-label">Nome da lista (opcional)</label>
+                    <input className="field" value={listName} onChange={e => setListName(e.target.value)} placeholder="Ex.: Minha TV" />
+                    <input ref={fileRef} type="file" accept=".m3u,.m3u8,.txt" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; void importFile(f) }} />
+                    <button className="primary-btn full-btn" onClick={() => fileRef.current?.click()}><Upload size={17} /> Escolher arquivo</button>
+                  </div>
+
+                  <div className="settings-card">
+                    <div className="settings-card-head"><span className="settings-icon"><Link2 /></span><div><h3>Adicionar por URL</h3><p>Informe o endereço direto de uma lista M3U.</p></div></div>
+                    <label className="field-label">Nome da lista</label>
+                    <input className="field" value={listName} onChange={e => setListName(e.target.value)} placeholder="Ex.: Lista pessoal" />
+                    <label className="field-label">URL M3U</label>
+                    <input className="field" value={m3uUrl} onChange={e => setM3uUrl(e.target.value)} placeholder="https://servidor.com/lista.m3u" />
+                    <button className="primary-btn full-btn" onClick={importUrl} disabled={importingUrl}><Plus size={17} /> {importingUrl ? 'Baixando lista...' : 'Conectar lista'}</button>
+                  </div>
+
+                  <div className="settings-card xtream-card">
+                    <div className="settings-card-head"><span className="settings-icon"><MonitorPlay /></span><div><h3>Xtream Codes API</h3><p>Conecte usando os dados fornecidos pelo seu provedor autorizado.</p></div></div>
+                    <label className="field-label">URL do servidor</label>
+                    <input className="field" value={xtream.server} onChange={e => setXtream({ ...xtream, server: e.target.value })} placeholder="https://servidor.com:8080" />
+                    <div className="field-row">
+                      <div><label className="field-label">Usuário</label><input className="field" value={xtream.username} onChange={e => setXtream({ ...xtream, username: e.target.value })} placeholder="Usuário" /></div>
+                      <div><label className="field-label">Senha</label><input className="field" type="password" value={xtream.password} onChange={e => setXtream({ ...xtream, password: e.target.value })} placeholder="Senha" /></div>
+                    </div>
+                    <button className="primary-btn full-btn" onClick={importXtream} disabled={connectingXtream}><Plus size={17} /> {connectingXtream ? 'Conectando e importando...' : 'Conectar Xtream'}</button>
+                    <p className="security-note"><ShieldCheck size={14} /> A conexão Xtream é feita pelo backend local. As credenciais não ficam no navegador; a sessão permanece apenas na memória do servidor até ele ser reiniciado. Use somente dados de um provedor autorizado.</p>
+                  </div>
+                </div>
+
+                <SectionHeading title="Listas conectadas" subtitle={`${playlists.length} lista(s) cadastrada(s)`} />
+                {playlists.length ? (
+                  <div className="playlist-list">
+                    {playlists.map(p => (
+                      <div className="playlist-row" key={p.id}>
+                        <div className="playlist-symbol"><ListVideo /></div>
+                        <div className="playlist-info"><b>{p.name}</b><small>{p.items.length} itens · {new Date(p.addedAt).toLocaleDateString('pt-BR')}</small><small className="source-text">{p.source}</small></div>
+                        <button className="icon-btn danger" onClick={() => removePlaylist(p.id)} title="Remover lista"><Trash2 size={18} /></button>
+                      </div>
+                    ))}
+                  </div>
+                ) : <div className="empty-inline">Nenhuma lista conectada ainda.</div>}
+              </section>
+            )}
+          </>
+        )}
+
+        <footer className="app-footer"><span>© 2026 NEXA TV</span><span>Player independente · Conteúdo fornecido pelo usuário</span></footer>
+      </main>
+
+      {message && page !== 'settings' && (
+        <div className="toast" role="status"><span>{message}</span><button onClick={() => setMessage('')} aria-label="Fechar aviso"><X size={14} /></button></div>
+      )}
+
+      <Player
+        key={active?.id ?? 'none'}
+        item={active} onClose={() => setActive(null)}
+        onNextEpisode={nextEpisodeInfo ? playNextEpisode : undefined}
+        nextEpisodeLabel={nextEpisodeInfo ? `T${String(nextEpisodeInfo.season).padStart(2, '0')}E${String(nextEpisodeInfo.episodeNum).padStart(2, '0')} · ${nextEpisodeInfo.title}` : undefined}
+        seriesDetails={episodeContext?.details} currentEpisode={episodeContext?.episode}
+        onSelectSeriesEpisode={episodeContext ? handleSelectEpisodeFromPlayer : undefined}
+      />
+    </div>
+  )
+}
+
+function Stat({ icon, label, value }: { icon: React.ReactNode; label: string; value: number }) {
+  return (<div className="stat-card"><span>{icon}</span><div><b>{value.toLocaleString('pt-BR')}</b><small>{label}</small></div></div>)
+}
+
+function SectionHeading({ title, subtitle }: { title: string; subtitle: string }) {
+  return (<div className="section-heading"><div><h2>{title}</h2><p>{subtitle}</p></div></div>)
+}
+
+function EmptyState({ onAdd }: { onAdd: () => void }) {
+  return (<div className="empty-state"><div className="empty-icon"><ListVideo /></div><h3>Sua experiência começa aqui</h3><p>Adicione sua primeira lista M3U ou conexão Xtream para carregar seus conteúdos.</p><button className="primary-btn" onClick={onAdd}><Plus size={16} /> Adicionar primeira lista</button></div>)
+}
+
+function MediaGrid({ items, favorites, onSelect, onFavorite }: { items: MediaItem[], favorites: Set<string>, onSelect: (item: MediaItem) => void, onFavorite: (item: MediaItem) => void }) {
+  return (
+    <div className="media-grid">
+      {items.map(item => (
+        <article className="media-card" key={item.id}>
+          <button className="media-poster" onClick={() => onSelect(item)}>
+            {item.logo ? <img src={item.logo} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = 'none' }} /> : <div className="poster-placeholder">{item.kind === 'live' ? <Tv /> : item.kind === 'movie' ? <Film /> : <Clapperboard />}<span>NEXA TV</span></div>}
+            <span className="poster-play"><Play fill="currentColor" size={22} /></span>
+            <span className="poster-kind">{item.kind === 'live' ? 'AO VIVO' : item.kind === 'movie' ? 'FILME' : 'SÉRIE'}</span>
+          </button>
+          <div className="media-meta">
+            <div><b title={item.name}>{item.name}</b><small>{item.group}</small></div>
+            <button className={`favorite-btn ${favorites.has(item.id) ? 'is-fav' : ''}`} onClick={() => onFavorite(item)} title="Favoritar"><Heart size={17} fill={favorites.has(item.id) ? 'currentColor' : 'none'} /></button>
+          </div>
+        </article>
+      ))}
+    </div>
+  )
+}

@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "NEXA TV — Backend (debug)", "type": "node", "request": "launch", "program": "${workspaceFolder}/server/index.mjs", "console": "integratedTerminal" },
+    { "name": "NEXA TV — Testes do backend", "type": "node", "request": "launch", "runtimeArgs": ["--test", "scripts/test-server.mjs"], "console": "integratedTerminal" }
+  ]
+}

@@ -1,0 +1,7 @@
+node_modules
+dist
+*.tsbuildinfo
+.env
+.env.*
+# Sessões Xtream (contêm credenciais do provedor) — nunca versionar
+server/data/
