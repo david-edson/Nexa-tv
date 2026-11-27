@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { TouchEvent } from 'react'
 import Hls from 'hls.js'
 import mpegts from 'mpegts.js'
 import { X, Volume2, VolumeX, Maximize, Play, Pause, AlertCircle, SkipForward } from 'lucide-react'
@@ -67,6 +68,7 @@ export default function Player({
   const [muted, setMuted] = useState(false)
   const [attemptIndex, setAttemptIndex] = useState(0)
   const [retryKey, setRetryKey] = useState(0)
+  const [isFullscreen, setIsFullscreen] = useState(false)
 
   const attempts = useMemo(() => (item ? buildAttempts(item) : []), [item])
 
@@ -78,21 +80,24 @@ export default function Player({
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
 
-    // Listeners para mudanças de fullscreen (atualiza UI se necessário)
-    const video = videoRef.current
+    // Listeners para mudanças de fullscreen
     const onFullscreenChange = () => {
-      // Em iOS, quando sai do fullscreen nativo, o vídeo pode pausar
-      if (!document.fullscreenElement && !(document as any).webkitFullscreenElement) {
-        // Opcional: manter reproduzindo ao sair do fullscreen
-      }
+      const fsElement = document.fullscreenElement || (document as any).webkitFullscreenElement || (document as any).mozFullScreenElement || (document as any).msFullscreenElement
+      const shell = videoRef.current?.closest('.player-shell')
+      const isFs = fsElement === shell
+      setIsFullscreen(isFs)
     }
     document.addEventListener('fullscreenchange', onFullscreenChange)
     document.addEventListener('webkitfullscreenchange', onFullscreenChange)
+    document.addEventListener('mozfullscreenchange', onFullscreenChange)
+    document.addEventListener('MSFullscreenChange', onFullscreenChange)
 
     return () => {
       window.removeEventListener('keydown', onKey)
       document.removeEventListener('fullscreenchange', onFullscreenChange)
       document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
+      document.removeEventListener('mozfullscreenchange', onFullscreenChange)
+      document.removeEventListener('MSFullscreenChange', onFullscreenChange)
     }
   }, [item, onClose])
 
@@ -191,35 +196,65 @@ export default function Player({
     }
   }
 
+  // Double-tap detection para fullscreen em mobile
+  const lastTapRef = useRef<number>(0)
+  const handleTouchEnd = (e: TouchEvent) => {
+    const now = Date.now()
+    const DOUBLE_TAP_DELAY = 300
+    if (now - lastTapRef.current < DOUBLE_TAP_DELAY) {
+      e.preventDefault()
+      fullscreen()
+      lastTapRef.current = 0
+    } else {
+      lastTapRef.current = now
+    }
+  }
+
   // Função robusta de tela cheia que funciona em desktop e mobile (iOS/Android)
-  const fullscreen = () => {
+  const fullscreen = async () => {
     const video = videoRef.current
     const shell = video?.closest('.player-shell') as HTMLElement | null
     if (!video) return
 
-    // Em iOS Safari, o vídeo tem método próprio para fullscreen nativo
-    if ('webkitEnterFullscreen' in video && typeof (video as any).webkitEnterFullscreen === 'function') {
-      ;(video as any).webkitEnterFullscreen()
-      return
+    try {
+      // Em iOS Safari, o vídeo tem método próprio para fullscreen nativo
+      if ('webkitEnterFullscreen' in video && typeof (video as any).webkitEnterFullscreen === 'function') {
+        ;(video as any).webkitEnterFullscreen()
+        return
+      }
+
+      // Em Android Chrome e outros: tenta fullscreen no container (player-shell)
+      // para manter controles customizados visíveis
+      const target = shell || video
+
+      if (target.requestFullscreen) {
+        await target.requestFullscreen()
+      } else if ((video as any).webkitRequestFullscreen) {
+        await (video as any).webkitRequestFullscreen()
+      } else if ((video as any).mozRequestFullScreen) {
+        await (video as any).mozRequestFullScreen()
+      } else if ((video as any).msRequestFullscreen) {
+        await (video as any).msRequestFullscreen()
+      }
+    } catch (err) {
+      // Fallback silencioso - alguns navegadores podem rejeitar se não for user gesture
+      console.warn('Fullscreen request failed:', err)
+      // Tenta fallback no video se falhou no shell
+      if (shell && video.requestFullscreen && !document.fullscreenElement) {
+        try { await video.requestFullscreen() } catch {}
+      }
     }
+  }
 
-    // Em Android Chrome e outros: tenta fullscreen no container (player-shell)
-    // para manter controles customizados visíveis
-    const target = shell || video
-
-    if (target.requestFullscreen) {
-      target.requestFullscreen().catch(() => {
-        // Fallback: se falhar no container, tenta direto no video
-        if (target !== video && video.requestFullscreen) {
-          video.requestFullscreen()
-        }
-      })
-    } else if (video.webkitRequestFullscreen) {
-      video.webkitRequestFullscreen()
-    } else if ((video as any).mozRequestFullScreen) {
-      ;(video as any).mozRequestFullScreen()
-    } else if ((video as any).msRequestFullscreen) {
-      ;(video as any).msRequestFullscreen()
+  // Sair do fullscreen
+  const exitFullscreen = async () => {
+    try {
+      if (document.exitFullscreen) await document.exitFullscreen()
+      else if ((document as any).webkitExitFullscreen) await (document as any).webkitExitFullscreen()
+      else if ((document as any).mozCancelFullScreen) await (document as any).mozCancelFullScreen()
+      else if ((document as any).msExitFullscreen) await (document as any).msExitFullscreen()
+    } catch (err) {
+      console.warn('Exit fullscreen failed:', err)
     }
   }
 
@@ -265,8 +300,17 @@ export default function Player({
           <button className="icon-btn" onClick={onClose} aria-label="Fechar"><X /></button>
         </header>
 
-        <div className="video-wrap">
-          <video ref={videoRef} playsInline controls={false} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} />
+        <div className="video-wrap" onDoubleClick={fullscreen} onTouchEnd={handleTouchEnd}>
+          <video
+            ref={videoRef}
+            playsInline
+            controls={false}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            // Permite fullscreen nativo no iOS (webkit-playsinline=false)
+            // Nota: webkit-playsinline é atributo HTML, não prop React
+            // x-webkit-airplay="allow" - para AirPlay
+          />
           {error && (
             <div className="player-error">
               <AlertCircle size={28} />

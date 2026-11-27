@@ -86,3 +86,102 @@
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:80;display:flex;align-items:center;gap:12px;max-width:min(560px,calc(100vw - 32px));background:#102d3e;border:1px solid #1b5b7c;color:#a8ddf8;padding:12px 14px;border-radius:9px;font-size:11px;line-height:1.5;box-shadow:0 12px 40px #000a}
 .toast button{border:0;background:none;color:inherit;display:grid;place-items:center;padding:2px}
 .primary-btn:disabled{opacity:.6;cursor:progress;transform:none;filter:none}
+
+/* === FULLSCREEN SUPPORT (MOBILE & DESKTOP) === */
+/* Estilos quando o player-shell entra em fullscreen */
+.player-shell:fullscreen,
+.player-shell:-webkit-full-screen,
+.player-shell:-moz-full-screen,
+.player-shell:-ms-fullscreen {
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: none !important;
+  max-height: none !important;
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: #000 !important;
+  z-index: 9999 !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+.player-shell:fullscreen .video-wrap,
+.player-shell:-webkit-full-screen .video-wrap,
+.player-shell:-moz-full-screen .video-wrap,
+.player-shell:-ms-fullscreen .video-wrap {
+  flex: 1 !important;
+  max-height: none !important;
+  aspect-ratio: unset !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.player-shell:fullscreen .video-wrap video,
+.player-shell:-webkit-full-screen .video-wrap video,
+.player-shell:-moz-full-screen .video-wrap video,
+.player-shell:-ms-fullscreen .video-wrap video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+}
+
+/* Esconder header e footer em fullscreen no mobile para mais espaço */
+@media (max-width: 760px) {
+  .player-shell:fullscreen .player-top,
+  .player-shell:-webkit-full-screen .player-top,
+  .player-shell:-moz-full-screen .player-top,
+  .player-shell:-ms-fullscreen .player-top {
+    display: none !important;
+  }
+  .player-shell:fullscreen .player-bottom,
+  .player-shell:-webkit-full-screen .player-bottom,
+  .player-shell:-moz-full-screen .player-bottom,
+  .player-shell:-ms-fullscreen .player-bottom {
+    display: none !important;
+  }
+
+  /* Controles de vídeo sempre visíveis em fullscreen mobile */
+  .player-shell:fullscreen .video-controls,
+  .player-shell:-webkit-full-screen .video-controls,
+  .player-shell:-moz-full-screen .video-controls,
+  .player-shell:-ms-fullscreen .video-controls {
+    position: fixed !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    padding: 20px 16px 16px !important;
+    background: linear-gradient(transparent, #000d) !important;
+    z-index: 10000 !important;
+    display: flex !important;
+    justify-content: center !important;
+    gap: 20px !important;
+  }
+
+  .player-shell:fullscreen .video-controls .icon-btn,
+  .player-shell:-webkit-full-screen .video-controls .icon-btn,
+  .player-shell:-moz-full-screen .video-controls .icon-btn,
+  .player-shell:-ms-fullscreen .video-controls .icon-btn {
+    width: 56px !important;
+    height: 56px !important;
+    font-size: 24px !important;
+    background: rgba(0,0,0,0.5) !important;
+    border-radius: 50% !important;
+    color: white !important;
+  }
+}
+
+/* iOS Safari: suporte nativo de fullscreen do vídeo */
+.video-wrap video:-webkit-full-screen {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+}
+
+/* Garantir que o overlay do player fique por cima de tudo em fullscreen */
+.player-overlay:has(.player-shell:fullscreen),
+.player-overlay:has(.player-shell:-webkit-full-screen) {
+  z-index: 99999 !important;
+  background: #000 !important;
+}
