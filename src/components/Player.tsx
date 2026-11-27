@@ -77,7 +77,23 @@ export default function Player({
     if (!item) return
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+
+    // Listeners para mudanças de fullscreen (atualiza UI se necessário)
+    const video = videoRef.current
+    const onFullscreenChange = () => {
+      // Em iOS, quando sai do fullscreen nativo, o vídeo pode pausar
+      if (!document.fullscreenElement && !(document as any).webkitFullscreenElement) {
+        // Opcional: manter reproduzindo ao sair do fullscreen
+      }
+    }
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange)
+
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
+    }
   }, [item, onClose])
 
   useEffect(() => {
@@ -175,7 +191,37 @@ export default function Player({
     }
   }
 
-  const fullscreen = () => videoRef.current?.requestFullscreen?.()
+  // Função robusta de tela cheia que funciona em desktop e mobile (iOS/Android)
+  const fullscreen = () => {
+    const video = videoRef.current
+    const shell = video?.closest('.player-shell') as HTMLElement | null
+    if (!video) return
+
+    // Em iOS Safari, o vídeo tem método próprio para fullscreen nativo
+    if ('webkitEnterFullscreen' in video && typeof (video as any).webkitEnterFullscreen === 'function') {
+      ;(video as any).webkitEnterFullscreen()
+      return
+    }
+
+    // Em Android Chrome e outros: tenta fullscreen no container (player-shell)
+    // para manter controles customizados visíveis
+    const target = shell || video
+
+    if (target.requestFullscreen) {
+      target.requestFullscreen().catch(() => {
+        // Fallback: se falhar no container, tenta direto no video
+        if (target !== video && video.requestFullscreen) {
+          video.requestFullscreen()
+        }
+      })
+    } else if (video.webkitRequestFullscreen) {
+      video.webkitRequestFullscreen()
+    } else if ((video as any).mozRequestFullScreen) {
+      ;(video as any).mozRequestFullScreen()
+    } else if ((video as any).msRequestFullscreen) {
+      ;(video as any).msRequestFullscreen()
+    }
+  }
 
   const activeSeasonNumber = currentEpisode?.season ?? seriesDetails?.seasons[0]?.seasonNumber ?? 1
   const seasonEpisodes = seriesDetails?.episodesBySeason[String(activeSeasonNumber)] || []
