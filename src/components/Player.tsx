@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { TouchEvent, KeyboardEvent, MouseEvent, ChangeEvent } from 'react'
+import type { TouchEvent, CSSProperties, RefObject, MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent } from 'react'
 import Hls from 'hls.js'
 import mpegts from 'mpegts.js'
 import {
   X, Volume2, VolumeX, Maximize, Minimize, Play, Pause, SkipForward, SkipBack,
-  Settings, Cast, Lock, Unlock, Monitor, MonitorX, Subtitles, Menu,
-  ChevronLeft, ChevronRight, Loader2, AlertCircle, RotateCcw, Zap,
-  FastForward, Rewind, Volume1, Volume, Maximize2, Minimize2,
-  ArrowUp, ArrowDown, MousePointer2, Touchpad, Layers, Square,
-  FileText, Music, Headphones, Languages, Eye, EyeOff, Minus, Plus,
-  RotateCw, Target, ChevronUp, ChevronDown, Check, LoaderCircle
+  Settings, Cast, Lock, Unlock, Subtitles, Menu,
+  ChevronLeft, Loader2, AlertCircle, RotateCcw, Zap,
+  FastForward, Rewind, Volume1, Minimize2,
+  Layers, Square, Music, Check, LoaderCircle
 } from 'lucide-react'
 import type { MediaItem, SeriesDetails, SeriesEpisode } from '../types'
 
@@ -45,35 +43,13 @@ interface AudioTrack {
 }
 
 interface SubtitleStyle {
-  fontSize: number      // 12-32px
-  color: string         // hex
-  backgroundColor: string // rgba
-  outlineColor: string  // hex
-  outlineWidth: number  // 0-4px
+  fontSize: number
+  color: string
+  backgroundColor: string
+  outlineColor: string
+  outlineWidth: number
   fontFamily: string
   position: 'bottom' | 'top' | 'center'
-}
-
-interface PlaybackState {
-  currentTime: number
-  duration: number
-  buffered: TimeRanges
-  playing: boolean
-  muted: boolean
-  volume: number
-  playbackRate: number
-  isFullscreen: boolean
-  isPiP: boolean
-  showControls: boolean
-  quality: QualityOption | 'auto'
-  subtitles: SubtitleTrack[]
-  selectedSubtitle: SubtitleTrack | null
-  subtitleStyle: SubtitleStyle
-  audioTracks: AudioTrack[]
-  selectedAudio: AudioTrack | null
-  error: string | null
-  loading: boolean
-  attemptIndex: number
 }
 
 interface PlayerProps {
@@ -172,13 +148,13 @@ function parseSRT(content: string): Array<{ start: number; end: number; text: st
     const timeLine = lines.find(l => l.includes('-->'))
     if (!timeLine) continue
     const [startStr, endStr] = timeLine.split('-->').map(s => s.trim())
-    const parseTime = (t: string) => {
+    const parseTimestamp = (t: string) => {
       const [time, ms] = t.split(',')
       const [h, m, s] = time.split(':').map(Number)
-      return h * 3600 + m * 60 + s + Number(ms) / 1000
+      return h * 3600 + m * 60 + s + Number(ms || 0) / 1000
     }
     const text = lines.slice(lines.indexOf(timeLine) + 1).join('\n').trim()
-    if (text) cues.push({ start: parseTime(startStr), end: parseTime(endStr), text })
+    if (text) cues.push({ start: parseTimestamp(startStr), end: parseTimestamp(endStr), text })
   }
   return cues
 }
@@ -191,11 +167,11 @@ function parseWebVTT(content: string): Array<{ start: number; end: number; text:
     const line = lines[i].trim()
     if (line.includes('-->')) {
       const [startStr, endStr] = line.split('-->').map(s => s.trim().split(' ')[0])
-      const parseTime = (t: string) => {
+      const parseTimestamp = (t: string) => {
         const parts = t.split(':')
-        const h = Number(parts[0])
-        const m = Number(parts[1])
-        const [s, ms] = parts[2].split('.')
+        const h = parts.length === 3 ? Number(parts[0]) : 0
+        const m = parts.length === 3 ? Number(parts[1]) : Number(parts[0])
+        const [s, ms] = (parts.length === 3 ? parts[2] : parts[1]).split('.')
         return h * 3600 + m * 60 + Number(s) + Number(ms || 0) / 1000
       }
       i++
@@ -204,7 +180,7 @@ function parseWebVTT(content: string): Array<{ start: number; end: number; text:
         text += (text ? '\n' : '') + lines[i].trim()
         i++
       }
-      if (text) cues.push({ start: parseTime(startStr), end: parseTime(endStr), text })
+      if (text) cues.push({ start: parseTimestamp(startStr), end: parseTimestamp(endStr), text })
     }
     i++
   }
@@ -269,7 +245,6 @@ function usePlaybackProgress(itemId: string | undefined) {
 // ============================================================
 
 function useKeyboardShortcuts(
-  videoRef: React.RefObject<HTMLVideoElement>,
   state: {
     playing: boolean
     muted: boolean
@@ -294,9 +269,9 @@ function useKeyboardShortcuts(
   }
 ) {
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement
-      if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
       if (e.ctrlKey || e.metaKey || e.altKey) return
 
       switch (e.key) {
@@ -351,11 +326,11 @@ function useKeyboardShortcuts(
           break
         case 'n':
         case 'N':
-          if (actions.nextEpisode) actions.nextEpisode()
+          actions.nextEpisode()
           break
         case 'b':
         case 'B':
-          if (actions.prevEpisode) actions.prevEpisode()
+          actions.prevEpisode()
           break
         case 'Escape':
           if (state.isFullscreen) {
@@ -391,19 +366,22 @@ function SubtitleRenderer({ cues, currentTime, style, videoHeight, videoWidth, p
   const fontSize = Math.max(14, Math.min(32, style.fontSize * scale))
   const outlineWidth = Math.max(0, Math.min(4, style.outlineWidth * scale))
 
-  const containerStyle: React.CSSProperties = {
+  const containerStyle: CSSProperties = {
     position: 'absolute',
     left: '50%',
-    transform: 'translateX(-50%)',
-    [position === 'top' ? 'top' : position === 'center' ? 'top' : 'bottom']: position === 'center' ? '50%' : '3%',
-    ...(position === 'center' && { transform: 'translate(-50%, -50%)' }),
+    transform: position === 'center' ? 'translate(-50%, -50%)' : 'translateX(-50%)',
+    ...(position === 'top'
+      ? { top: '3%' }
+      : position === 'center'
+        ? { top: '50%' }
+        : { bottom: '3%' }),
     pointerEvents: 'none',
     zIndex: 20,
     maxWidth: '90%',
     textAlign: 'center'
   }
 
-  const textStyle: React.CSSProperties = {
+  const textStyle: CSSProperties = {
     fontSize: `${fontSize}px`,
     fontFamily: style.fontFamily,
     fontWeight: 500,
@@ -450,7 +428,7 @@ interface SettingsPanelProps {
   audioTracks: AudioTrack[]
   selectedAudio: AudioTrack | null
   onAudioChange: (track: AudioTrack | null) => void
-  videoRef: React.RefObject<HTMLVideoElement>
+  videoRef: RefObject<HTMLVideoElement | null>
 }
 
 function SettingsPanel({
@@ -459,13 +437,12 @@ function SettingsPanel({
   playbackRate, onPlaybackRateChange,
   subtitleTracks, selectedSubtitle, onSubtitleChange,
   subtitleStyle, onSubtitleStyleChange,
-  audioTracks, selectedAudio, onAudioChange,
-  videoRef
+  audioTracks, selectedAudio, onAudioChange
 }: SettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: Event) => {
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
         onClose()
       }
@@ -483,8 +460,8 @@ function SettingsPanel({
   if (!isOpen) return null
 
   return (
-    <div className="settings-backdrop" onClick={onClose} aria-hidden="true" />
     <>
+      <div className="settings-backdrop" onClick={onClose} aria-hidden="true" />
       <div className="settings-panel" ref={panelRef} role="dialog" aria-modal="true" aria-label="Configurações de reprodução">
         <div className="settings-header">
           <h3>Configurações</h3>
@@ -610,10 +587,9 @@ export default function Player({
   seriesDetails, currentEpisode, onSelectSeriesEpisode, onPreviousEpisode, previousEpisodeLabel
 }: PlayerProps) {
   // Refs
-  const videoRef = useRef<HTMLVideoElement>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
   const playerShellRef = useRef<HTMLDivElement>(null)
   const progressBarRef = useRef<HTMLDivElement>(null)
-  const controlsRef = useRef<HTMLDivElement>(null)
   const settingsButtonRef = useRef<HTMLButtonElement>(null)
   const subtitleCuesRef = useRef<Array<{ start: number; end: number; text: string }>>([])
 
@@ -647,7 +623,7 @@ export default function Player({
   const [showCastMenu, setShowCastMenu] = useState(false)
 
   // Progress persistence
-  const { saveProgress, loadProgress, clearProgress } = usePlaybackProgress(item?.id)
+  const { saveProgress, loadProgress } = usePlaybackProgress(item?.id)
 
   // Attempts
   const attempts = useMemo(() => (item ? buildAttempts(item) : []), [item])
@@ -670,24 +646,96 @@ export default function Player({
     setQuality('auto')
   }, [attempts])
 
+  // Controls callbacks
+  const togglePlay = useCallback(() => {
+    const v = videoRef.current
+    if (!v) return
+    if (error) { setRetryKey(k => k + 1); setAttemptIndex(0); return }
+    if (v.paused) {
+      v.play().then(() => setPlaying(true)).catch(() => setError('Não foi possível iniciar a reprodução.'))
+    } else {
+      v.pause()
+      setPlaying(false)
+    }
+  }, [error])
+
+  const toggleMute = useCallback(() => {
+    const v = videoRef.current
+    if (v) { v.muted = !v.muted; setMuted(v.muted) }
+  }, [])
+
+  const setVolume = useCallback((v: number) => {
+    const video = videoRef.current
+    if (video) { video.volume = v; setVolumeState(v); if (v > 0 && video.muted) video.muted = false }
+  }, [])
+
+  const seek = useCallback((seconds: number) => {
+    const v = videoRef.current
+    if (v && isFinite(v.duration)) {
+      v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + seconds))
+    }
+  }, [])
+
+  const toggleFullscreen = useCallback(async () => {
+    const video = videoRef.current
+    const shell = playerShellRef.current
+    if (!video || !shell) return
+
+    try {
+      if (isFullscreen) {
+        if (document.exitFullscreen) await document.exitFullscreen()
+        else if ((document as any).webkitExitFullscreen) await (document as any).webkitExitFullscreen()
+      } else {
+        if ('webkitEnterFullscreen' in video && typeof (video as any).webkitEnterFullscreen === 'function') {
+          (video as any).webkitEnterFullscreen()
+          return
+        }
+        const target = shell
+        if (target.requestFullscreen) await target.requestFullscreen()
+        else if ((target as any).webkitRequestFullscreen) await (target as any).webkitRequestFullscreen()
+        else if ((target as any).mozRequestFullScreen) await (target as any).mozRequestFullScreen()
+        else if ((target as any).msRequestFullscreen) await (target as any).msRequestFullscreen()
+      }
+    } catch (err) {
+      console.warn('Fullscreen failed:', err)
+      if (!isFullscreen && video.requestFullscreen && !document.fullscreenElement) {
+        try { await video.requestFullscreen() } catch {}
+      }
+    }
+  }, [isFullscreen])
+
+  const togglePiP = useCallback(async () => {
+    const video = videoRef.current
+    if (!video) return
+    try {
+      if (isPiP) {
+        await document.exitPictureInPicture()
+      } else if (document.pictureInPictureEnabled) {
+        await video.requestPictureInPicture()
+      }
+    } catch (err) {
+      console.warn('PiP failed:', err)
+    }
+  }, [isPiP])
+
   // Keyboard shortcuts
   const actions = useMemo(() => ({
     togglePlay,
     toggleMute,
-    setVolume: setVolumeState,
+    setVolume,
     changeRate: (delta: number) => setPlaybackRate(r => Math.max(0.5, Math.min(2, Math.round((r + delta) * 4) / 4))),
-    seek: (seconds: number) => { const v = videoRef.current; if (v) v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + seconds)) },
+    seek,
     toggleFullscreen,
     togglePiP,
     toggleControls: () => setShowControls(c => !c),
     nextEpisode: onNextEpisode || (() => {}),
     prevEpisode: onPreviousEpisode || (() => {})
-  }), [onNextEpisode, onPreviousEpisode])
+  }), [togglePlay, toggleMute, setVolume, seek, toggleFullscreen, togglePiP, onNextEpisode, onPreviousEpisode])
 
-  useKeyboardShortcuts(videoRef, { playing, muted, volume, playbackRate, isFullscreen, showControls, currentTime, duration }, actions)
+  useKeyboardShortcuts({ playing, muted, volume, playbackRate, isFullscreen, showControls, currentTime, duration }, actions)
 
   // Auto-hide controls
-  const hideTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const scheduleHide = useCallback(() => {
     if (locked || showSettings || error || !playing) return
     hideTimerRef.current = setTimeout(() => setShowControls(false), 3000)
@@ -742,14 +790,16 @@ export default function Player({
 
   // Escape key to close
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !showSettings && !isFullscreen) onClose() }
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !showSettings && !isFullscreen) onClose()
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose, showSettings, isFullscreen])
 
   // Click outside settings to close
   useEffect(() => {
-    const onClick = (e: MouseEvent) => {
+    const onClick = (e: globalThis.MouseEvent) => {
       if (showSettings && settingsButtonRef.current && !settingsButtonRef.current.contains(e.target as Node)) {
         const panel = document.querySelector('.settings-panel')
         if (panel && !panel.contains(e.target as Node)) setShowSettings(false)
@@ -764,9 +814,9 @@ export default function Player({
     ref: (el: HTMLVideoElement | null) => {
       if (el) {
         videoRef.current = el
-        el.setAttribute('webkit-playsinline', 'false')
+        el.setAttribute('webkit-playsinline', 'true')
         el.setAttribute('x-webkit-airplay', 'allow')
-        el.setAttribute('playsinline', 'false')
+        el.setAttribute('playsinline', 'true')
         el.crossOrigin = 'anonymous'
       } else {
         videoRef.current = null
@@ -852,7 +902,7 @@ export default function Player({
       else { setError(message); setLoading(false) }
     }
 
-    const onVideoError = () => fail('Falha ao carregar a mídia. Confira se o conteúdo está ativo no provedor e se o servidor local (porta 8787) está rodando.')
+    const onVideoError = () => fail('Falha ao carregar a mídia. Confira se o conteúdo está ativo no provedor.')
     video.addEventListener('error', onVideoError)
 
     try {
@@ -867,6 +917,7 @@ export default function Player({
           maxBufferSize: 60 * 1000 * 1000,
           backBufferLength: 30
         })
+        ;(video as any).hlsInstance = hls
         hls.loadSource(attempt.url)
         hls.attachMedia(video)
 
@@ -878,12 +929,13 @@ export default function Player({
             level: idx
           })).sort((a, b) => a.height - b.height)
           setQualities(qOpts)
-          if (quality === 'auto' && qOpts.length) {
+          if (quality === 'auto' && qOpts.length && hls) {
             hls.currentLevel = -1
           }
         })
 
         hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+          if (!hls) return
           const level = hls.levels[data.level]
           if (level) setQuality({ label: QUALITY_LABELS[level.height] || `${level.height}p`, height: level.height, level: data.level })
         })
@@ -908,11 +960,6 @@ export default function Player({
           const def = tracks.find(t => t.default)
           if (def) setSelectedSubtitle(def)
         })
-
-        hls.on(Hls.Events.SUBTITLE_FRAG_PROCESSED, (_, data) => {
-          // WebVTT cues são processadas automaticamente pelo video element
-        })
-
       } else if (attempt.engine === 'mpegts' && mpegts.isSupported()) {
         transport = mpegts.createPlayer({
           type: /\.flv(\?|$)/i.test(unwrapProxy(attempt.url)) ? 'flv' : 'mpegts',
@@ -920,7 +967,7 @@ export default function Player({
           isLive
         })
         transport.attachMediaElement(video)
-        transport.on(mpegts.Events.ERROR, () => fail('Falha ao carregar o canal ao vivo. Verifique se o servidor local (porta 8787) está ativo e se o canal está online.'))
+        transport.on(mpegts.Events.ERROR, () => fail('Falha ao carregar o canal ao vivo. Verifique se o canal está online no provedor.'))
         transport.load()
       } else {
         video.src = attempt.url
@@ -946,6 +993,7 @@ export default function Player({
     return () => {
       cancelled = true
       video.removeEventListener('error', onVideoError)
+      delete (video as any).hlsInstance
       hls?.destroy()
       if (transport) {
         transport.pause()
@@ -957,13 +1005,22 @@ export default function Player({
       video.removeAttribute('src')
       video.load()
     }
-  }, [item, attempts, attemptIndex, retryKey, playbackRate, volume, muted, quality])
+  }, [item, attempts, attemptIndex, retryKey])
+
+  // Sincroniza volume/velocidade sem recarregar o stream
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v) return
+    v.playbackRate = playbackRate
+    v.volume = volume
+    v.muted = muted
+  }, [playbackRate, volume, muted])
 
   // Quality change handler
   const handleQualityChange = useCallback((q: QualityOption | 'auto') => {
     setQuality(q)
     const video = videoRef.current
-    const hls = (video as any).hlsInstance
+    const hls = video ? (video as any).hlsInstance : null
     if (hls && q !== 'auto' && q.level !== undefined) {
       hls.currentLevel = q.level
     } else if (hls && q === 'auto') {
@@ -974,10 +1031,11 @@ export default function Player({
 
   // Subtitle track loading
   useEffect(() => {
-    if (!selectedSubtitle || selectedSubtitle.src) return
-    // Se for HLS, as legendas vêm via eventos do hls.js
-    // Se for arquivo externo, carrega aqui
-    if (selectedSubtitle.src && (selectedSubtitle.src.endsWith('.srt') || selectedSubtitle.src.endsWith('.vtt'))) {
+    if (!selectedSubtitle || !selectedSubtitle.src) {
+      subtitleCuesRef.current = []
+      return
+    }
+    if (selectedSubtitle.src.endsWith('.srt') || selectedSubtitle.src.endsWith('.vtt')) {
       loadSubtitleTrack(selectedSubtitle.src).then(cues => {
         subtitleCuesRef.current = cues
       })
@@ -992,123 +1050,56 @@ export default function Player({
   // Audio track change
   const handleAudioChange = useCallback((track: AudioTrack | null) => {
     setSelectedAudio(track)
-    const video = videoRef.current
+    const video = videoRef.current as any
     if (video && video.audioTracks) {
       for (let i = 0; i < video.audioTracks.length; i++) {
-        video.audioTracks[i].enabled = track ? video.audioTracks[i].label === track.label || video.audioTracks[i].language === track.language : video.audioTracks[i].enabled
+        video.audioTracks[i].enabled = track
+          ? video.audioTracks[i].label === track.label || video.audioTracks[i].language === track.language
+          : video.audioTracks[i].enabled
       }
     }
     setShowSettings(false)
   }, [])
 
-  // Controls
-  const togglePlay = useCallback(() => {
-    const v = videoRef.current
-    if (!v) return
-    if (error) { setRetryKey(k => k + 1); setAttemptIndex(0); return }
-    if (v.paused) {
-      v.play().then(() => setPlaying(true)).catch(() => setError('Não foi possível iniciar a reprodução.'))
-    } else {
-      v.pause()
-      setPlaying(false)
-    }
-  }, [error])
-
-  const toggleMute = useCallback(() => {
-    const v = videoRef.current
-    if (v) { v.muted = !v.muted; setMuted(v.muted) }
-  }, [])
-
-  const setVolume = useCallback((v: number) => {
-    const video = videoRef.current
-    if (video) { video.volume = v; setVolumeState(v); if (v > 0 && video.muted) video.muted = false }
-  }, [])
-
-  // Fullscreen robusto
-  const toggleFullscreen = useCallback(async () => {
-    const video = videoRef.current
-    const shell = playerShellRef.current
-    if (!video || !shell) return
-
-    try {
-      if (isFullscreen) {
-        if (document.exitFullscreen) await document.exitFullscreen()
-        else if ((document as any).webkitExitFullscreen) await (document as any).webkitExitFullscreen()
-      } else {
-        if ('webkitEnterFullscreen' in video && typeof (video as any).webkitEnterFullscreen === 'function') {
-          (video as any).webkitEnterFullscreen()
-          return
-        }
-        const target = shell
-        if (target.requestFullscreen) await target.requestFullscreen()
-        else if ((target as any).webkitRequestFullscreen) await (target as any).webkitRequestFullscreen()
-        else if ((target as any).mozRequestFullScreen) await (target as any).mozRequestFullScreen()
-        else if ((target as any).msRequestFullscreen) await (target as any).msRequestFullscreen()
-      }
-    } catch (err) {
-      console.warn('Fullscreen failed:', err)
-      if (!isFullscreen && video.requestFullscreen && !document.fullscreenElement) {
-        try { await video.requestFullscreen() } catch {}
-      }
-    }
-  }, [isFullscreen])
-
-  const togglePiP = useCallback(async () => {
-    const video = videoRef.current
-    if (!video) return
-    try {
-      if (isPiP) {
-        await document.exitPictureInPicture()
-      } else {
-        if (document.pictureInPictureEnabled) {
-          await video.requestPictureInPicture()
-        }
-      }
-    } catch (err) {
-      console.warn('PiP failed:', err)
-    }
-  }, [isPiP])
-
   // Seek handlers
-  const seek = useCallback((seconds: number) => {
-    const v = videoRef.current
-    if (v) v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + seconds))
-  }, [])
-
-  const handleProgressClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+  const handleProgressClick = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
     const v = videoRef.current
     const bar = progressBarRef.current
-    if (!v || !bar) return
+    if (!v || !bar || !isFinite(v.duration)) return
     const rect = bar.getBoundingClientRect()
-    const pos = (e.clientX - rect.left) / rect.width
+    const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
     v.currentTime = pos * v.duration
   }, [])
 
-  const handleProgressMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+  const updateHoverFromClientX = useCallback((clientX: number) => {
     const v = videoRef.current
     const bar = progressBarRef.current
-    if (!v || !bar) return
+    if (!v || !bar || !isFinite(v.duration)) return
     const rect = bar.getBoundingClientRect()
-    const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
     setHoverPosition(pos)
     setHoverTime(pos * v.duration)
   }, [])
+
+  const handleProgressMouseMove = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    updateHoverFromClientX(e.clientX)
+  }, [updateHoverFromClientX])
 
   const handleProgressMouseLeave = useCallback(() => {
     setHoverPosition(null)
     setHoverTime(null)
   }, [])
 
-  const handleTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+  const handleTouchStart = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
     setIsSeeking(true)
-    handleProgressMouseMove(e as any)
-  }, [handleProgressMouseMove])
+    if (e.touches[0]) updateHoverFromClientX(e.touches[0].clientX)
+  }, [updateHoverFromClientX])
 
-  const handleTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    handleProgressMouseMove(e as any)
-  }, [handleProgressMouseMove])
+  const handleTouchMove = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches[0]) updateHoverFromClientX(e.touches[0].clientX)
+  }, [updateHoverFromClientX])
 
-  const handleTouchEnd = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+  const handleTouchEnd = useCallback(() => {
     const v = videoRef.current
     if (v && hoverTime !== null) v.currentTime = hoverTime
     setIsSeeking(false)
@@ -1139,6 +1130,9 @@ export default function Player({
 
   const isLive = item.kind === 'live'
   const showProgress = !isLive && duration > 0
+  const bufferedPercent = buffered && buffered.length > 0 && duration > 0
+    ? (buffered.end(buffered.length - 1) / duration) * 100
+    : 0
 
   return (
     <div className="player-overlay" role="dialog" aria-modal="true" onMouseMove={showControlsHandler} onTouchStart={showControlsHandler}>
@@ -1264,7 +1258,7 @@ export default function Player({
             />
           )}
 
-          {/* Center Controls (Large) - só aparecem quando paused/hover */}
+          {/* Center Controls (Large) */}
           {showControls && !locked && (
             <div className="center-controls glass-capsule" role="group" aria-label="Controles principais">
               <button className="center-btn glass-btn-large" onClick={() => seek(-10)} aria-label="Retroceder 10 segundos">
@@ -1314,7 +1308,7 @@ export default function Player({
                     aria-valuenow={Math.floor(currentTime)}
                     tabIndex={0}
                   >
-                    <div className="progress-buffered" style={{ width: buffered && duration ? `${(buffered.end(buffered.length - 1) / duration) * 100}%` : '0%' }} />
+                    <div className="progress-buffered" style={{ width: `${bufferedPercent}%` }} />
                     <div className="progress-played" style={{ width: `${(currentTime / duration) * 100}%` }} />
                     <div className="progress-hover" style={{ left: hoverPosition !== null ? `${hoverPosition * 100}%` : '0%', opacity: hoverPosition !== null ? 1 : 0 }} />
                     <div className="progress-thumb" style={{ left: `${(currentTime / duration) * 100}%` }} />
@@ -1350,10 +1344,15 @@ export default function Player({
                 />
               </div>
 
-              <button className="icon-btn glass-btn" onClick={() => setPlaybackRate(r => {
-                const idx = PLAYBACK_RATES.indexOf(r)
-                return PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length]
-              })} aria-label={`Velocidade: ${playbackRate}x`} title={`Velocidade: ${playbackRate}x`}>
+              <button
+                className="icon-btn glass-btn"
+                onClick={() => setPlaybackRate(r => {
+                  const idx = PLAYBACK_RATES.indexOf(r)
+                  return PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length]
+                })}
+                aria-label={`Velocidade: ${playbackRate}x`}
+                title={`Velocidade: ${playbackRate}x`}
+              >
                 <Zap size={20} />
               </button>
 
@@ -1392,7 +1391,7 @@ export default function Player({
                 <span className="meta-divider" />
                 <span className="meta-item">
                   <span className="meta-label">FPS:</span>
-                  <span className="meta-value">{item.kind === 'live' ? '—' : '24'}</span>
+                  <span className="meta-value">{isLive ? '—' : '24'}</span>
                 </span>
                 <span className="meta-divider" />
                 <span className="meta-item">
