@@ -1,4 +1,4 @@
-name: Build Android APK and Windows installer
+name: Build Android, Windows, and iOS apps
 
 on:
   push:
@@ -48,4 +48,28 @@ jobs:
         with:
           name: nexa-tv-windows-installer
           path: release/*.exe
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:ios
+      - run: npx cap sync ios
+      - name: Build unsigned iOS app
+        run: xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/App.app Payload/App.app
+          /usr/bin/zip -qr NEXA-TV-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-ios-ipa-unsigned
+          path: NEXA-TV-unsigned.ipa
           if-no-files-found: error
