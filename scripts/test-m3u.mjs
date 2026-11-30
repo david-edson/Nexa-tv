@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
 
@@ -15,7 +15,7 @@ execFileSync(process.execPath, [
   '--outDir', out, '--module', 'esnext', '--target', 'es2020', '--moduleResolution', 'bundler', '--skipLibCheck', '--strict'
 ], { stdio: 'inherit' })
 fs.writeFileSync(path.join(out, 'package.json'), '{"type":"module"}')
-const { parseM3U, parseEpisodeInfo, detectMediaKind, groupSeriesItems } = await import(path.join(out, 'lib/m3u.js'))
+const { parseM3U, parseEpisodeInfo, detectMediaKind, groupSeriesItems } = await import(pathToFileURL(path.join(out, 'lib/m3u.js')).href)
 
 const SAMPLE = `\uFEFF#EXTM3U
 #EXTINF:-1 tvg-id="g" tvg-logo="http://l/g.png" group-title="CANAIS | FILMES E SÉRIES",Telecine, Ação HD

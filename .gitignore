@@ -1,5 +1,10 @@
 node_modules
 dist
+release
+android/.gradle
+android/local.properties
+android/build
+android/app/build
 *.tsbuildinfo
 .env
 .env.*

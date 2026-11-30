@@ -3,9 +3,15 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:server\" \"npm:vite\"",
     "build": "tsc -b && vite build",
+    "build:android": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com npm run build",
+    "android:sync": "npm run build:android && cap sync android",
+    "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
+    "windows:dev": "npm run build && electron .",
+    "windows:installer": "npm run build && electron-builder --win nsis",
     "start": "node server/index.mjs",
     "preview": "concurrently -k -n api,web \"npm:server\" \"vite preview --host 127.0.0.1\"",
     "server": "node server/index.mjs",
@@ -15,7 +21,31 @@
     "test:server": "node --test scripts/test-server.mjs",
     "test:m3u": "node --test scripts/test-m3u.mjs"
   },
+  "build": {
+    "appId": "com.nexatv.desktop",
+    "productName": "NEXA TV",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "!server/data",
+      "!server/data/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
   "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
     "hls.js": "^1.5.18",
     "lucide-react": "^0.468.0",
     "mpegts.js": "^1.8.0",
@@ -23,16 +53,20 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
+    "cross-env": "^10.1.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "gh-pages": "^6.3.0",
     "typescript": "^5.7.3",
     "vite": "^6.0.7"
   },
   "description": "NEXA TV — player IPTV (React + Vite) com backend proxy Xtream/HLS",
   "engines": {
-    "node": ">=18.17"
+    "node": ">=22.12.0"
   }
 }

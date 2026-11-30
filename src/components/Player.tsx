@@ -14,7 +14,7 @@ import type { MediaItem, SeriesDetails, SeriesEpisode } from '../types'
 type Engine = 'hls' | 'mpegts' | 'native'
 type Attempt = { url: string; engine: Engine }
 
-const PROXY_PREFIX = '/api/proxy/live?url='
+const PROXY_PATH = '/api/proxy/live'
 
 // ============================================================
 // Tipos e Interfaces
@@ -90,8 +90,27 @@ const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 // ============================================================
 
 function unwrapProxy(url: string): string {
-  if (!url.startsWith(PROXY_PREFIX)) return url
-  try { return decodeURIComponent(url.slice(PROXY_PREFIX.length)) } catch { return url }
+  try {
+    const parsed = new URL(url, window.location.href)
+    if (!parsed.pathname.endsWith(PROXY_PATH)) return url
+    return parsed.searchParams.get('url') || url
+  } catch {
+    return url
+  }
+}
+
+function isProxyUrl(url: string): boolean {
+  try {
+    return new URL(url, window.location.href).pathname.endsWith(PROXY_PATH)
+  } catch {
+    return false
+  }
+}
+
+function replaceProxySource(proxyUrl: string, sourceUrl: string): string {
+  const parsed = new URL(proxyUrl, window.location.href)
+  parsed.searchParams.set('url', sourceUrl)
+  return proxyUrl.startsWith('/') ? `${parsed.pathname}${parsed.search}` : parsed.toString()
 }
 
 function detectEngine(url: string): Engine {
@@ -99,19 +118,19 @@ function detectEngine(url: string): Engine {
   if (path.endsWith('.m3u8')) return 'hls'
   if (path.endsWith('.flv') || path.endsWith('.ts')) return 'mpegts'
   if (/\.(mp4|mkv|avi|webm|mov|m4v)$/.test(path)) return 'native'
-  if (/\/live\//.test(path) || url.startsWith(PROXY_PREFIX)) return 'mpegts'
+  if (/\/live\//.test(path) || isProxyUrl(url)) return 'mpegts'
   return 'native'
 }
 
 function swapLiveFormat(url: string): Attempt | null {
-  const wrapped = url.startsWith(PROXY_PREFIX)
+  const wrapped = isProxyUrl(url)
   const inner = unwrapProxy(url)
   let next: string | null = null
   let engine: Engine = 'hls'
   if (/\.ts(\?|$)/i.test(inner)) next = inner.replace(/\.ts(\?|$)/i, '.m3u8$1')
   else if (/\.m3u8(\?|$)/i.test(inner)) { next = inner.replace(/\.m3u8(\?|$)/i, '.ts$1'); engine = 'mpegts' }
   if (!next) return null
-  return { url: wrapped ? PROXY_PREFIX + encodeURIComponent(next) : next, engine }
+  return { url: wrapped ? replaceProxySource(url, next) : next, engine }
 }
 
 function buildAttempts(item: MediaItem): Attempt[] {

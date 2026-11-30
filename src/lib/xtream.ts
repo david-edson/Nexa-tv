@@ -1,4 +1,5 @@
 import type { MediaItem, SeriesDetails } from '../types'
+import { apiUrl } from './api'
 
 export type XtreamCredentials = { server: string; username: string; password: string }
 
@@ -12,7 +13,7 @@ export type XtreamCatalog = {
   expiration: string | null
 }
 
-const BACKEND_DOWN = 'Não foi possível acessar o backend NEXA TV (porta 8787). Confirme se o servidor está rodando (npm run dev).'
+const BACKEND_DOWN = 'Não foi possível acessar o backend NEXA TV. Verifique a conexão e se o serviço está ativo.'
 
 export async function connectXtream(input: XtreamCredentials): Promise<XtreamCatalog> {
   const rawServer = input.server.trim().replace(/\/+$/, '')
@@ -27,7 +28,7 @@ export async function connectXtream(input: XtreamCredentials): Promise<XtreamCat
 
   let response: Response
   try {
-    response = await fetch('/api/xtream/connect', {
+    response = await fetch(apiUrl('/api/xtream/connect'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
@@ -62,7 +63,7 @@ export async function fetchSeriesDetails(
   let response: Response
   try {
     response = await fetch(
-      `/api/xtream/series/${encodeURIComponent(sessionId)}/${encodeURIComponent(seriesId)}`,
+      apiUrl(`/api/xtream/series/${encodeURIComponent(sessionId)}/${encodeURIComponent(seriesId)}`),
       {
         method: 'GET',
         headers: { Accept: 'application/json' },
@@ -85,7 +86,7 @@ export async function fetchSeriesDetails(
 export async function removeXtreamSession(sessionId: string): Promise<void> {
   if (!/^[a-f0-9]{48}$/.test(sessionId)) return
   try {
-    await fetch(`/api/xtream/session/${sessionId}`, { method: 'DELETE', signal: AbortSignal.timeout(8000) })
+    await fetch(apiUrl(`/api/xtream/session/${sessionId}`), { method: 'DELETE', signal: AbortSignal.timeout(8000) })
   } catch {
     /* backend offline: nada a limpar agora */
   }
@@ -95,7 +96,7 @@ export async function removeXtreamSession(sessionId: string): Promise<void> {
 export async function fetchM3uViaBackend(url: string): Promise<string> {
   let response: Response
   try {
-    response = await fetch(`/api/proxy/m3u?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(130000) })
+    response = await fetch(apiUrl(`/api/proxy/m3u?url=${encodeURIComponent(url)}`), { signal: AbortSignal.timeout(130000) })
   } catch (err) {
     if (err instanceof DOMException && err.name === 'TimeoutError') throw new Error('A lista demorou demais para baixar.')
     throw new Error(BACKEND_DOWN)

@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 process.env.NEXA_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'nexa-test-'))
+process.env.CORS_ORIGINS = 'https://localhost'
 const { server: api } = await import('../server/index.mjs')
 
 const UA = 'IPTVSmartersPro'
@@ -90,6 +91,9 @@ test('health', async () => {
 test('rejeita requisições cross-site e origens estranhas', async () => {
   assert.equal((await fetch(A + '/api/health', { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403)
   assert.equal((await fetch(A + '/api/health', { headers: { origin: 'http://evil.example' } })).status, 403)
+  const native = await fetch(A + '/api/health', { headers: { origin: 'https://localhost', 'sec-fetch-site': 'cross-site' } })
+  assert.equal(native.status, 200)
+  assert.equal(native.headers.get('access-control-allow-origin'), 'https://localhost')
   assert.equal((await fetch(A + '/api/health', { headers: { origin: 'http://localhost:5173' } })).status, 200)
 })
 

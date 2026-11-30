@@ -78,10 +78,10 @@ function saveSessions() {
 // ───────────────────────── Segurança de origem ─────────────────────────
 function requestAllowed(req) {
   const site = req.headers['sec-fetch-site']
-  if (site === 'cross-site') return false
   const origin = req.headers.origin
+  if (origin && EXTRA_ORIGINS.includes(origin)) return true
+  if (site === 'cross-site') return false
   if (!origin) return true
-  if (EXTRA_ORIGINS.includes(origin)) return true
   try {
     const o = new URL(origin)
     const hostHeader = String(req.headers.host || '').replace(/:\d+$/, '')
@@ -554,17 +554,22 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
+const isDirectExecution = process.argv[1]
+  ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  : false
+
 server.on('error', err => {
   if (err && err.code === 'EADDRINUSE') {
     console.error(`❌ A porta ${PORT} já está em uso. Feche o outro processo ou defina API_PORT (ex.: API_PORT=8788).`)
-    process.exit(1)
+    if (isDirectExecution) process.exit(1)
+    return
   }
   console.error('Erro no servidor:', err)
 })
 process.on('uncaughtException', err => console.error('Erro não tratado:', err))
 process.on('unhandledRejection', err => console.error('Promise rejeitada:', err))
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isDirectExecution) {
   loadSessions()
   server.listen(PORT, HOST, () => {
     console.log(`✅ NEXA TV API v${VERSION} ON: http://${HOST}:${PORT}`)
@@ -572,4 +577,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   })
 }
 
-export { server, sessions }
+export { server, sessions, loadSessions }

@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { groupSeriesItems, parseM3U } from './lib/m3u'
 import { connectXtream, fetchM3uViaBackend, removeXtreamSession } from './lib/xtream'
+import { apiUrl } from './lib/api'
 import { loadFavorites, loadPlaylists, newId, saveFavorites, savePlaylists } from './lib/storage'
 import type { MediaItem, Playlist, SeriesDetails, SeriesEpisode } from './types'
 import Player from './components/Player'
@@ -40,10 +41,13 @@ function extractSessionIdFromPlaylist(playlist?: Playlist): string | undefined {
   return undefined
 }
 
-// Toda URL externa (http/https) passa pelo proxy local: contorna CORS, User-Agent, redirecionamentos e HLS.
+// URLs externas passam pelo proxy; URLs da API acompanham o backend escolhido para cada app.
 function buildPlayableItem(item: MediaItem): MediaItem {
+  if (item.url.startsWith('/api/')) return { ...item, url: apiUrl(item.url) }
   if (/^https?:\/\//i.test(item.url)) {
-    return { ...item, url: `/api/proxy/live?url=${encodeURIComponent(item.url)}` }
+    const parsed = new URL(item.url)
+    if (parsed.pathname.startsWith('/api/')) return item
+    return { ...item, url: apiUrl(`/api/proxy/live?url=${encodeURIComponent(item.url)}`) }
   }
   return item
 }
@@ -455,7 +459,7 @@ export default function App() {
                       <div><label className="field-label">Senha</label><input className="field" type="password" value={xtream.password} onChange={e => setXtream({ ...xtream, password: e.target.value })} placeholder="Senha" /></div>
                     </div>
                     <button className="primary-btn full-btn" onClick={importXtream} disabled={connectingXtream}><Plus size={17} /> {connectingXtream ? 'Conectando e importando...' : 'Conectar Xtream'}</button>
-                    <p className="security-note"><ShieldCheck size={14} /> A conexão Xtream é feita pelo backend local. As credenciais não ficam no navegador; a sessão permanece apenas na memória do servidor até ele ser reiniciado. Use somente dados de um provedor autorizado.</p>
+                    <p className="security-note"><ShieldCheck size={14} /> As credenciais Xtream são enviadas ao backend configurado. No Windows, ficam no seu computador; no APK, são processadas pelo serviço Render. Use apenas um backend sob seu controle e um provedor autorizado.</p>
                   </div>
                 </div>
 
