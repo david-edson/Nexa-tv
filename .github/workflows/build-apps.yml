@@ -27,7 +27,7 @@ jobs:
       - run: npm ci
       - run: npm run build:android
       - run: npx cap sync android
-      - run: cd android && ./gradlew assembleDebug
+      - run: cd android && bash ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: nexa-tv-android-apk
