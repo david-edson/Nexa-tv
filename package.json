@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:server\" \"npm:vite\"",
     "build": "tsc -b && vite build",
+    "start": "node server/index.mjs",
     "preview": "concurrently -k -n api,web \"npm:server\" \"vite preview --host 127.0.0.1\"",
     "server": "node server/index.mjs",
     "vite": "vite --host 127.0.0.1",

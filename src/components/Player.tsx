@@ -596,6 +596,7 @@ export default function Player({
   // Estado
   const [playing, setPlaying] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false)
   const [muted, setMuted] = useState(false)
   const [volume, setVolumeState] = useState(1)
   const [attemptIndex, setAttemptIndex] = useState(0)
@@ -633,6 +634,7 @@ export default function Player({
     setAttemptIndex(0)
     setRetryKey(0)
     setError(null)
+    setAutoplayBlocked(false)
     setLoading(true)
     setCurrentTime(0)
     setDuration(0)
@@ -650,6 +652,14 @@ export default function Player({
   const togglePlay = useCallback(() => {
     const v = videoRef.current
     if (!v) return
+    if (autoplayBlocked) {
+      v.play().then(() => {
+        setPlaying(true)
+        setAutoplayBlocked(false)
+        setError(null)
+      }).catch(() => setError('O navegador bloqueou a reprodução. Toque em Play para tentar novamente.'))
+      return
+    }
     if (error) { setRetryKey(k => k + 1); setAttemptIndex(0); return }
     if (v.paused) {
       v.play().then(() => setPlaying(true)).catch(() => setError('Não foi possível iniciar a reprodução.'))
@@ -657,7 +667,7 @@ export default function Player({
       v.pause()
       setPlaying(false)
     }
-  }, [error])
+  }, [autoplayBlocked, error])
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current
@@ -853,21 +863,7 @@ export default function Player({
     },
     onWaiting: () => setLoading(true),
     onCanPlay: () => setLoading(false),
-    onPlaying: () => { setLoading(false); setPlaying(true) },
-    onError: () => {
-      const v = videoRef.current
-      if (v && v.error) {
-        const msg = v.error.code === v.error.MEDIA_ERR_SRC_NOT_SUPPORTED
-          ? 'Formato não suportado pelo navegador.'
-          : v.error.code === v.error.MEDIA_ERR_NETWORK
-            ? 'Erro de rede. Verifique a conexão.'
-            : v.error.code === v.error.MEDIA_ERR_DECODE
-              ? 'Erro de decodificação do vídeo.'
-              : 'Erro ao reproduzir o vídeo.'
-        setError(msg)
-        setLoading(false)
-      }
-    },
+    onPlaying: () => { setLoading(false); setPlaying(true); setAutoplayBlocked(false); setError(null) },
     onVolumeChange: () => {
       const v = videoRef.current
       if (v) { setMuted(v.muted); setVolumeState(v.volume) }
@@ -902,7 +898,17 @@ export default function Player({
       else { setError(message); setLoading(false) }
     }
 
-    const onVideoError = () => fail('Falha ao carregar a mídia. Confira se o conteúdo está ativo no provedor.')
+    const onVideoError = () => {
+      const code = video.error?.code
+      const message = code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+        ? 'Formato não suportado pelo navegador.'
+        : code === MediaError.MEDIA_ERR_NETWORK
+          ? 'Erro de rede. Verifique a conexão.'
+          : code === MediaError.MEDIA_ERR_DECODE
+            ? 'Erro de decodificação do vídeo.'
+            : 'Falha ao carregar a mídia. Confira se o conteúdo está ativo no provedor.'
+      fail(message)
+    }
     video.addEventListener('error', onVideoError)
 
     try {
@@ -983,7 +989,12 @@ export default function Player({
           if (cancelled) return
           const name = err instanceof DOMException ? err.name : ''
           if (name === 'AbortError') return
-          if (name === 'NotAllowedError') { setError('O navegador bloqueou a reprodução automática. Clique em Play para iniciar.'); setLoading(false); return }
+          if (name === 'NotAllowedError') {
+            setAutoplayBlocked(true)
+            setError('O navegador bloqueou a reprodução automática. Clique em Play para iniciar.')
+            setLoading(false)
+            return
+          }
           fail('A reprodução não iniciou. Clique em Play para tentar novamente.')
         })
     } catch {
