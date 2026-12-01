@@ -501,15 +501,31 @@ const server = http.createServer(async (req, res) => {
       }
       const creds = { server: normalizeServer(b.server), username: b.username.trim(), password: b.password }
 
+      console.info('[Xtream] connection started')
       const account = await xtreamApi(creds, '')
       if (!account || !account.user_info || String(account.user_info.auth) !== '1') {
+        console.warn('[Xtream] provider rejected account authentication')
         return json(req, res, 401, { error: 'Autenticação recusada pelo provedor. Confira usuário e senha.' })
       }
+      console.info('[Xtream] account authenticated')
 
-      const [lc, mc, sc] = await Promise.all([
-        xtreamList(creds, 'get_live_categories', 'categorias de canais').catch(() => []),
-        xtreamList(creds, 'get_vod_categories', 'categorias de filmes').catch(() => []),
-        xtreamList(creds, 'get_series_categories', 'categorias de séries').catch(() => [])
+      const loadCategories = async (action, label) => {
+        const startedAt = Date.now()
+        console.info(`[Xtream] loading ${label}`)
+        try {
+          const items = await xtreamList(creds, action, label)
+          console.info(`[Xtream] loaded ${label}: ${items.length} items in ${Date.now() - startedAt}ms`)
+          return items
+        } catch (error) {
+          const status = error instanceof ApiError ? error.status : 'unknown'
+          console.warn(`[Xtream] failed ${label} after ${Date.now() - startedAt}ms (status ${status})`)
+          return []
+        }
+      }
+      const categoryPromise = Promise.all([
+        loadCategories('get_live_categories', 'categorias de canais'),
+        loadCategories('get_vod_categories', 'categorias de filmes'),
+        loadCategories('get_series_categories', 'categorias de séries')
       ])
       const catalogActions = [
         { action: 'get_live_streams', label: 'canais ao vivo' },
@@ -517,13 +533,20 @@ const server = http.createServer(async (req, res) => {
         { action: 'get_series', label: 'séries' }
       ]
       const results = await Promise.all(catalogActions.map(async ({ action, label }) => {
+        const startedAt = Date.now()
+        console.info(`[Xtream] loading ${label}`)
         try {
-          return { items: await xtreamList(creds, action, label), warning: '' }
+          const items = await xtreamList(creds, action, label)
+          console.info(`[Xtream] loaded ${label}: ${items.length} items in ${Date.now() - startedAt}ms`)
+          return { items, warning: '' }
         } catch (error) {
           const detail = error instanceof Error ? error.message : 'falha desconhecida'
+          const status = error instanceof ApiError ? error.status : 'unknown'
+          console.warn(`[Xtream] failed ${label} after ${Date.now() - startedAt}ms (status ${status})`)
           return { items: [], warning: `${label}: ${detail}` }
         }
       }))
+      const [lc, mc, sc] = await categoryPromise
       const warnings = results.map(result => result.warning).filter(Boolean)
       if (warnings.length === catalogActions.length) {
         throw new ApiError(`O provedor autenticou, mas não foi possível carregar o catálogo. ${warnings.join(' ')}`, 502)

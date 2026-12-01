@@ -15,6 +15,7 @@ export type XtreamCatalog = {
 }
 
 const BACKEND_DOWN = 'Não foi possível acessar o backend NEXA TV. Verifique a conexão e se o serviço está ativo.'
+const XTREAM_CONNECT_TIMEOUT_MS = 120000
 
 export async function connectXtream(input: XtreamCredentials): Promise<XtreamCatalog> {
   const rawServer = input.server.trim().replace(/\/+$/, '')
@@ -28,6 +29,8 @@ export async function connectXtream(input: XtreamCredentials): Promise<XtreamCat
   }
 
   let response: Response
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), XTREAM_CONNECT_TIMEOUT_MS)
   try {
     response = await fetch(apiUrl('/api/xtream/connect'), {
       method: 'POST',
@@ -37,13 +40,15 @@ export async function connectXtream(input: XtreamCredentials): Promise<XtreamCat
         username: input.username.trim(),
         password: input.password
       }),
-      signal: AbortSignal.timeout(150000)
+      signal: controller.signal
     })
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'TimeoutError') {
-      throw new Error('O provedor demorou muito para responder a lista completa. Tente novamente.')
+    if (controller.signal.aborted || (err instanceof DOMException && err.name === 'TimeoutError')) {
+      throw new Error('A conexão Xtream excedeu 2 minutos. Confira o endereço e tente novamente.')
     }
     throw new Error(BACKEND_DOWN)
+  } finally {
+    clearTimeout(timeoutId)
   }
 
   const data = (await response.json().catch(() => ({}))) as XtreamCatalog & { error?: string }
