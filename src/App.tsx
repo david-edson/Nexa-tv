@@ -66,6 +66,7 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [connectingXtream, setConnectingXtream] = useState(false)
+  const [xtreamFeedback, setXtreamFeedback] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null)
   const [importingUrl, setImportingUrl] = useState(false)
   const [listName, setListName] = useState('')
   const [m3uUrl, setM3uUrl] = useState('')
@@ -199,18 +200,24 @@ export default function App() {
   async function importXtream() {
     if (connectingXtream) return
     if (!xtream.server.trim() || !xtream.username.trim() || !xtream.password) {
-      setMessage('Preencha servidor, usuário e senha para continuar.')
+      setXtreamFeedback({ type: 'error', text: 'Preencha servidor, usuário e senha para continuar.' })
       return
     }
     setConnectingXtream(true)
-    setMessage('Validando acesso e consultando canais, filmes e séries...')
+    setXtreamFeedback({ type: 'info', text: 'Validando acesso e consultando canais, filmes e séries...' })
     try {
       const catalog = await connectXtream(xtream)
       addPlaylist(`Xtream — ${xtream.username.trim()}`, xtream.server.trim().replace(/\/$/, ''), catalog.items, catalog.sessionId)
-      setMessage(`Conexão concluída: ${catalog.liveCount} canais, ${catalog.movieCount} filmes e ${catalog.seriesCount} séries encontrados. Conta: ${catalog.accountStatus}${catalog.expiration ? ` · Validade: ${catalog.expiration}` : ''}.`)
+      setXtreamFeedback({
+        type: 'success',
+        text: `Conexão concluída: ${catalog.liveCount} canais, ${catalog.movieCount} filmes e ${catalog.seriesCount} séries encontrados. Conta: ${catalog.accountStatus}${catalog.expiration ? ` · Validade: ${catalog.expiration}` : ''}.`
+      })
       setXtream({ server: '', username: '', password: '' })
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Não foi possível concluir a conexão Xtream.')
+      setXtreamFeedback({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Não foi possível concluir a conexão Xtream.'
+      })
     } finally {
       setConnectingXtream(false)
     }
@@ -459,6 +466,7 @@ export default function App() {
                       <div><label className="field-label">Senha</label><input className="field" type="password" value={xtream.password} onChange={e => setXtream({ ...xtream, password: e.target.value })} placeholder="Senha" /></div>
                     </div>
                     <button className="primary-btn full-btn" onClick={importXtream} disabled={connectingXtream}><Plus size={17} /> {connectingXtream ? 'Conectando e importando...' : 'Conectar Xtream'}</button>
+                    {xtreamFeedback && <div className={`xtream-feedback ${xtreamFeedback.type}`} role={xtreamFeedback.type === 'error' ? 'alert' : 'status'} aria-live="polite">{xtreamFeedback.text}</div>}
                     <p className="security-note"><ShieldCheck size={14} /> As credenciais Xtream são enviadas ao backend configurado. No Windows, ficam no seu computador; no APK, são processadas pelo serviço Render. Use apenas um backend sob seu controle e um provedor autorizado.</p>
                   </div>
                 </div>
