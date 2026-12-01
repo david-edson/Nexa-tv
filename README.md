@@ -98,6 +98,7 @@ No Windows (PowerShell): `$env:API_PORT=8788; npm run dev`.
 
 - **"Porta 8787 já está em uso"**: feche o processo antigo ou use `API_PORT=8788`.
 - **"Sessão Xtream expirada"**: reconecte a lista em *Minhas listas* (a sessão é reaproveitada, então as listas antigas voltam a funcionar).
+- **Xtream autentica, mas não carrega a lista**: informe o endereço base do provedor (por exemplo, `http://servidor:porta`) e confira o aviso exibido abaixo do botão. Endpoints indisponíveis agora são informados; se só parte do catálogo responder, a lista parcial é mantida com um aviso.
 - **Canal não abre**: o player tenta `.ts` → `.m3u8` → direto. Se todos falharem, o canal está offline ou o provedor limita conexões simultâneas.
 - **Filme em MKV/AVI sem imagem**: navegadores não decodificam todos os codecs; prefira MP4/HLS.
 

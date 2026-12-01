@@ -14,6 +14,7 @@ const { server: api } = await import('../server/index.mjs')
 
 const UA = 'IPTVSmartersPro'
 let provider, providerPort, apiPort, P, A
+let catalogMode = 'normal'
 
 const liveStreams = [{ stream_id: 1, name: 'Canal Um', category_id: '10', stream_icon: 'http://x/logo.png' }, { stream_id: 2, name: 'Canal Dois (HLS)', category_id: '10' }]
 
@@ -23,7 +24,7 @@ before(async () => {
   provider = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x')
     if (req.headers['user-agent'] !== UA) { res.writeHead(403); return res.end('ua') }
-    if (u.pathname === '/player_api.php') {
+    if (/\/player_api\.php$/i.test(u.pathname)) {
       const ok = u.searchParams.get('username') === 'u' && u.searchParams.get('password') === 'p'
       const action = u.searchParams.get('action')
       const send = data => {
@@ -35,6 +36,13 @@ before(async () => {
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(body)
       }
       if (!action) return send(ok ? { user_info: { auth: 1, status: 'Active', exp_date: '1893456000' } } : { user_info: { auth: 0 } })
+      if (catalogMode === 'partial' && ['get_vod_streams', 'get_series'].includes(action)) {
+        res.writeHead(503); return res.end('provider unavailable')
+      }
+      if (catalogMode === 'failed' && ['get_live_streams', 'get_vod_streams', 'get_series'].includes(action)) {
+        res.writeHead(503); return res.end('provider unavailable')
+      }
+      if (catalogMode === 'empty' && ['get_live_streams', 'get_vod_streams', 'get_series'].includes(action)) return send([])
       if (action === 'get_live_categories') return send([{ category_id: '10', category_name: 'Abertos' }])
       if (action === 'get_live_streams') return send(liveStreams)
       if (action === 'get_vod_categories') return send([{ category_id: '20', category_name: 'Ação' }])
@@ -117,6 +125,52 @@ test('connect: catálogo completo, gzip, validade e sessão estável', async () 
   const again = await (await post('/api/xtream/connect', { server: P, username: 'u', password: 'p' })).json()
   assert.equal(again.sessionId, sid, 'reconectar reutiliza a sessão')
   assert.ok(fs.existsSync(path.join(process.env.NEXA_DATA_DIR, 'sessions.json')), 'sessão persistida')
+})
+
+test('connect: preserva caminho base do servidor Xtream', async () => {
+  const r = await post('/api/xtream/connect', { server: `${P}/painel`, username: 'u', password: 'p' })
+  const body = await r.json()
+  assert.equal(r.status, 200)
+  assert.equal(body.liveCount, 2)
+})
+
+test('connect: informa quando o provedor falha ao carregar o catálogo', async () => {
+  catalogMode = 'failed'
+  try {
+    const r = await post('/api/xtream/connect', { server: P, username: 'u', password: 'p' })
+    const body = await r.json()
+    assert.equal(r.status, 502)
+    assert.match(body.error, /não foi possível carregar o catálogo/)
+    assert.match(body.error, /canais ao vivo/)
+  } finally {
+    catalogMode = 'normal'
+  }
+})
+
+test('connect: preserva catálogo parcial e retorna avisos', async () => {
+  catalogMode = 'partial'
+  try {
+    const r = await post('/api/xtream/connect', { server: P, username: 'u', password: 'p' })
+    const body = await r.json()
+    assert.equal(r.status, 200)
+    assert.equal(body.liveCount, 2)
+    assert.equal(body.items.length, 2)
+    assert.equal(body.warnings.length, 2)
+  } finally {
+    catalogMode = 'normal'
+  }
+})
+
+test('connect: não aceita catálogo vazio como conexão bem-sucedida', async () => {
+  catalogMode = 'empty'
+  try {
+    const r = await post('/api/xtream/connect', { server: P, username: 'u', password: 'p' })
+    const body = await r.json()
+    assert.equal(r.status, 422)
+    assert.match(body.error, /retornou 0 canais/)
+  } finally {
+    catalogMode = 'normal'
+  }
 })
 
 test('mídia ao vivo .ts via proxy', async () => {

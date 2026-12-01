@@ -224,13 +224,28 @@ async function requestText(url, { timeoutMs = 60000, maxBytes = MAX_API_BYTES } 
 }
 
 async function xtreamApi(session, action, extraParams = {}) {
-  const u = new URL('/player_api.php', session.server)
+  const baseUrl = session.server.endsWith('/') ? session.server : `${session.server}/`
+  const u = new URL('player_api.php', baseUrl)
   u.searchParams.set('username', session.username)
   u.searchParams.set('password', session.password)
   if (action) u.searchParams.set('action', action)
   for (const [k, v] of Object.entries(extraParams)) if (v != null && v !== '') u.searchParams.set(k, String(v))
   const text = await requestText(u.toString())
   try { return JSON.parse(text) } catch { throw new ApiError('O provedor retornou uma resposta inválida.', 502) }
+}
+
+async function xtreamList(session, action, label) {
+  const result = await xtreamApi(session, action)
+  if (Array.isArray(result)) return result
+  const providerMessage = result && typeof result === 'object'
+    ? [result.error, result.message].find(value => typeof value === 'string' && value.trim())
+    : null
+  throw new ApiError(
+    providerMessage
+      ? `O provedor não carregou ${label}: ${providerMessage}`
+      : `O provedor retornou uma resposta inválida ao carregar ${label}.`,
+    502
+  )
 }
 
 // ───────────────────────── Proxy de mídia (HLS / TS / MP4) ─────────────────────────
@@ -344,7 +359,8 @@ function normalizeServer(raw) {
   if (!/^https?:\/\//i.test(s)) s = `http://${s}`
   let u
   try { u = new URL(s) } catch { throw new ApiError('Endereço do servidor inválido.') }
-  return u.origin
+  const basePath = u.pathname.replace(/\/+$/, '').replace(/\/(?:player_api|get|portal)\.php$/i, '')
+  return `${u.origin}${basePath}`
 }
 
 function findOrCreateSession(creds) {
@@ -490,20 +506,38 @@ const server = http.createServer(async (req, res) => {
         return json(req, res, 401, { error: 'Autenticação recusada pelo provedor. Confira usuário e senha.' })
       }
 
-      const [lc, live, mc, movies, sc, series] = await Promise.all([
-        xtreamApi(creds, 'get_live_categories').catch(() => []),
-        xtreamApi(creds, 'get_live_streams').catch(() => []),
-        xtreamApi(creds, 'get_vod_categories').catch(() => []),
-        xtreamApi(creds, 'get_vod_streams').catch(() => []),
-        xtreamApi(creds, 'get_series_categories').catch(() => []),
-        xtreamApi(creds, 'get_series').catch(() => [])
+      const [lc, mc, sc] = await Promise.all([
+        xtreamList(creds, 'get_live_categories', 'categorias de canais').catch(() => []),
+        xtreamList(creds, 'get_vod_categories', 'categorias de filmes').catch(() => []),
+        xtreamList(creds, 'get_series_categories', 'categorias de séries').catch(() => [])
       ])
-
-      const sid = findOrCreateSession(creds)
-      saveSessions()
+      const catalogActions = [
+        { action: 'get_live_streams', label: 'canais ao vivo' },
+        { action: 'get_vod_streams', label: 'filmes' },
+        { action: 'get_series', label: 'séries' }
+      ]
+      const results = await Promise.all(catalogActions.map(async ({ action, label }) => {
+        try {
+          return { items: await xtreamList(creds, action, label), warning: '' }
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : 'falha desconhecida'
+          return { items: [], warning: `${label}: ${detail}` }
+        }
+      }))
+      const warnings = results.map(result => result.warning).filter(Boolean)
+      if (warnings.length === catalogActions.length) {
+        throw new ApiError(`O provedor autenticou, mas não foi possível carregar o catálogo. ${warnings.join(' ')}`, 502)
+      }
+      const [live, movies, series] = results.map(result => result.items)
+      if (!live.length && !movies.length && !series.length) {
+        const detail = warnings.length ? ` Detalhes: ${warnings.join(' ')}` : ''
+        throw new ApiError(`O acesso foi validado, mas o provedor retornou 0 canais, filmes e séries. Confira o endereço e a assinatura da conta.${detail}`, 422)
+      }
 
       const catMap = list => new Map(arr(list).map(c => [String(c.category_id), c.category_name]))
       const liveCats = catMap(lc), movieCats = catMap(mc), seriesCats = catMap(sc)
+      const sid = findOrCreateSession(creds)
+      saveSessions()
       const out = []
 
       arr(live).forEach((x, i) => out.push({
@@ -527,7 +561,8 @@ const server = http.createServer(async (req, res) => {
         sessionId: sid, items: out,
         liveCount: arr(live).length, movieCount: arr(movies).length, seriesCount: arr(series).length,
         accountStatus: account.user_info.status || 'desconhecido',
-        expiration: formatExpiration(account.user_info.exp_date)
+        expiration: formatExpiration(account.user_info.exp_date),
+        warnings
       })
     }
 

@@ -66,7 +66,7 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [connectingXtream, setConnectingXtream] = useState(false)
-  const [xtreamFeedback, setXtreamFeedback] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null)
+  const [xtreamFeedback, setXtreamFeedback] = useState<{ type: 'info' | 'success' | 'warning' | 'error'; text: string } | null>(null)
   const [importingUrl, setImportingUrl] = useState(false)
   const [listName, setListName] = useState('')
   const [m3uUrl, setM3uUrl] = useState('')
@@ -208,9 +208,10 @@ export default function App() {
     try {
       const catalog = await connectXtream(xtream)
       addPlaylist(`Xtream — ${xtream.username.trim()}`, xtream.server.trim().replace(/\/$/, ''), catalog.items, catalog.sessionId)
+      const warningText = catalog.warnings?.length ? ` Catálogo parcial: ${catalog.warnings.join('; ')}.` : ''
       setXtreamFeedback({
-        type: 'success',
-        text: `Conexão concluída: ${catalog.liveCount} canais, ${catalog.movieCount} filmes e ${catalog.seriesCount} séries encontrados. Conta: ${catalog.accountStatus}${catalog.expiration ? ` · Validade: ${catalog.expiration}` : ''}.`
+        type: warningText ? 'warning' : 'success',
+        text: `Conexão concluída: ${catalog.liveCount} canais, ${catalog.movieCount} filmes e ${catalog.seriesCount} séries encontrados. Conta: ${catalog.accountStatus}${catalog.expiration ? ` · Validade: ${catalog.expiration}` : ''}.${warningText}`
       })
       setXtream({ server: '', username: '', password: '' })
     } catch (error) {

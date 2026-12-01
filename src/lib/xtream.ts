@@ -11,6 +11,7 @@ export type XtreamCatalog = {
   seriesCount: number
   accountStatus: string
   expiration: string | null
+  warnings?: string[]
 }
 
 const BACKEND_DOWN = 'Não foi possível acessar o backend NEXA TV. Verifique a conexão e se o serviço está ativo.'
