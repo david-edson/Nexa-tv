@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => {
   const proxy = { '/api': { target: apiTarget, changeOrigin: false } }
   return {
     plugins: [react()],
+    base: './',
     server: { host: '127.0.0.1', proxy },
     // Sem isto, `npm run preview` não encontraria o backend (/api retornaria 404).
     preview: { proxy }
