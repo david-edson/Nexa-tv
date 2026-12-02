@@ -29,6 +29,7 @@ export async function connectXtream(input: XtreamCredentials): Promise<XtreamCat
   }
 
   let response: Response
+  let data: XtreamCatalog & { error?: string }
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), XTREAM_CONNECT_TIMEOUT_MS)
   try {
@@ -42,16 +43,19 @@ export async function connectXtream(input: XtreamCredentials): Promise<XtreamCat
       }),
       signal: controller.signal
     })
+    data = await response.json()
   } catch (err) {
     if (controller.signal.aborted || (err instanceof DOMException && err.name === 'TimeoutError')) {
       throw new Error('A conexão Xtream excedeu 2 minutos. Confira o endereço e tente novamente.')
+    }
+    if (err instanceof SyntaxError) {
+      throw new Error('O backend retornou uma resposta inválida ao carregar a lista.')
     }
     throw new Error(BACKEND_DOWN)
   } finally {
     clearTimeout(timeoutId)
   }
 
-  const data = (await response.json().catch(() => ({}))) as XtreamCatalog & { error?: string }
   if (!response.ok) {
     throw new Error(data.error || `Falha na conexão (HTTP ${response.status}).`)
   }
