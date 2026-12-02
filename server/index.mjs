@@ -19,6 +19,7 @@ const STRICT_TLS = process.env.STRICT_TLS === '1'
 const DATA_DIR = process.env.NEXA_DATA_DIR || path.join(__dirname, 'data')
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json')
 const EXTRA_ORIGINS = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean)
+const LOCAL_APP_ORIGINS = ['https://localhost', 'capacitor://localhost']
 const MAX_API_BYTES = 250 * 1024 * 1024
 const MAX_M3U_BYTES = 150 * 1024 * 1024
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
@@ -79,13 +80,13 @@ function saveSessions() {
 function requestAllowed(req) {
   const site = req.headers['sec-fetch-site']
   const origin = req.headers.origin
-  if (origin && EXTRA_ORIGINS.includes(origin)) return true
+  if (origin && (EXTRA_ORIGINS.includes(origin) || LOCAL_APP_ORIGINS.includes(origin))) return true
   if (site === 'cross-site') return false
   if (!origin) return true
   try {
-    const o = new URL(origin)
+    const parsedOrigin = new URL(origin)
     const hostHeader = String(req.headers.host || '').replace(/:\d+$/, '')
-    return o.hostname === hostHeader || ['localhost', '127.0.0.1', '[::1]'].includes(o.hostname)
+    return parsedOrigin.hostname === hostHeader || ['localhost', '127.0.0.1', '[::1]'].includes(parsedOrigin.hostname)
   } catch { return false }
 }
 

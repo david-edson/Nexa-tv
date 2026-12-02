@@ -90,7 +90,7 @@ No Windows (PowerShell): `$env:API_PORT=8788; npm run dev`.
 ## Segurança
 
 - As credenciais Xtream ficam no backend configurado: na pasta de dados local do instalador Windows ou no serviço Render para o APK. Ao excluir a lista, a sessão é removida.
-- O backend só aceita requisições da própria interface e das origens explicitamente configuradas em `CORS_ORIGINS`; só faz proxy de `http`/`https`.
+- O backend só aceita requisições da própria interface, dos WebViews locais do app (`https://localhost` e `capacitor://localhost`) e das origens explicitamente configuradas em `CORS_ORIGINS`; só faz proxy de `http`/`https`.
 - Por padrão aceita certificados inválidos de provedores (comum em IPTV). Use `STRICT_TLS=1` para exigir certificado válido.
 - Não publique `server/data/` nem credenciais em repositórios.
 

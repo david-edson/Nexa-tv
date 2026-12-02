@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 process.env.NEXA_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'nexa-test-'))
-process.env.CORS_ORIGINS = 'https://localhost'
+process.env.CORS_ORIGINS = 'https://allowed.example'
 const { server: api } = await import('../server/index.mjs')
 
 const UA = 'IPTVSmartersPro'
@@ -102,6 +102,26 @@ test('rejeita requisições cross-site e origens estranhas', async () => {
   const native = await fetch(A + '/api/health', { headers: { origin: 'https://localhost', 'sec-fetch-site': 'cross-site' } })
   assert.equal(native.status, 200)
   assert.equal(native.headers.get('access-control-allow-origin'), 'https://localhost')
+  const preflight = await fetch(A + '/api/xtream/connect', {
+    method: 'OPTIONS',
+    headers: {
+      origin: 'https://localhost',
+      'sec-fetch-site': 'cross-site',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'content-type'
+    }
+  })
+  assert.equal(preflight.status, 204)
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://localhost')
+  const capacitorOrigin = await fetch(A + '/api/health', {
+    headers: { origin: 'capacitor://localhost', 'sec-fetch-site': 'cross-site' }
+  })
+  assert.equal(capacitorOrigin.status, 200)
+  assert.equal(capacitorOrigin.headers.get('access-control-allow-origin'), 'capacitor://localhost')
+  const configuredOrigin = await fetch(A + '/api/health', {
+    headers: { origin: 'https://allowed.example', 'sec-fetch-site': 'cross-site' }
+  })
+  assert.equal(configuredOrigin.status, 200)
   assert.equal((await fetch(A + '/api/health', { headers: { origin: 'http://localhost:5173' } })).status, 200)
 })
 
