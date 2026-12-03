@@ -10,6 +10,7 @@ import { loadFavorites, loadPlaylists, newId, saveFavorites, savePlaylists } fro
 import type { MediaItem, Playlist, SeriesDetails, SeriesEpisode } from './types'
 import Player from './components/Player'
 import SeriesModal from './components/SeriesModal'
+import StartupSplash from './components/StartupSplash'
 
 type Page = 'home' | 'live' | 'movies' | 'series' | 'favorites' | 'settings' | 'search'
 
@@ -301,8 +302,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <StartupSplash />
       <aside className={`sidebar ${mobileMenu ? 'open' : ''}`}>
-        <div className="brand"><div className="brand-mark">N</div><span>NEXA <b>TV</b></span><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)}><X /></button></div>
+        <div className="brand"><img className="brand-logo" src="./icons/nexa-tv-horizontal.svg" alt="NEXA TV" /><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)}><X /></button></div>
         <div className="side-caption">MENU PRINCIPAL</div>
         <nav>
           {nav.map(item => (

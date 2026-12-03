@@ -23,15 +23,20 @@ Configure o serviço Web com o diretório `nexa-tv` como raiz do projeto, se nec
 - **Build Command:** `npm run build`
 - **Start Command:** `npm start`
 
+O site publicado em HTTPS pode ser instalado como PWA pelo navegador. O app shell e os ícones ficam disponíveis offline; catálogos, autenticação e reprodução continuam dependendo do backend e da internet.
+
 O comando `start` inicia o backend, que também serve os arquivos de `dist/` e usa a porta `PORT` definida pelo Render.
 
 ## Aplicativos para Android, Windows e iOS
 
 O projeto usa Capacitor para Android/iOS e Electron para Windows. O workflow gratuito do GitHub Actions gera o APK, o instalador EXE e um IPA iOS sem assinatura. O APK é para instalação manual (sem Play Store); o EXE não tem certificado comercial e pode exibir o aviso do SmartScreen.
 
+O logo oficial está em `public/icons/nexa-tv-logo.svg`; os ícones derivados são usados no PWA, Android, iOS e Windows.
+A abertura do app reproduz o vídeo `public/media/nexa-tv-opening.mp4` até o fim; usuários que preferem movimento reduzido não veem a abertura animada.
+
 O APK e o app iOS usam o backend Render `https://nexa-tv.onrender.com`. No painel Render, configure `CORS_ORIGINS=https://localhost,capacitor://localhost` e faça um deploy. Preserve outras origens necessárias, separando-as por vírgula.
 
-O IPA gerado é **não assinado** e não pode ser instalado diretamente em um iPhone. Instalação em dispositivo/TestFlight e distribuição pela App Store exigem assinatura e provisionamento Apple.
+O workflow gera um IPA **não assinado** (`nexa-tv-ios-ipa-unsigned`) na aba **Actions** do GitHub. Ele serve como artefato de build, mas não pode ser instalado diretamente em um iPhone. Instalação em dispositivo/TestFlight e distribuição pela App Store exigem macOS/Xcode, assinatura e provisionamento Apple.
 
 Para gerar o APK localmente no Windows, instale JDK 21 e Android SDK (Android Studio gratuito), depois execute:
 

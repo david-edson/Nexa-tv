@@ -33,6 +33,7 @@ async function createWindow() {
     height: 800,
     minWidth: 760,
     minHeight: 560,
+    icon: path.resolve(__dirname, '../assets/icon.ico'),
     backgroundColor: '#080b12',
     autoHideMenuBar: true,
     webPreferences: {
