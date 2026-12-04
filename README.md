@@ -55,13 +55,19 @@ O EXE fica em `release/`. Para gerar APK, EXE e IPA sem instalar os SDKs localme
 
 O instalador Windows inicia um backend local em `127.0.0.1:18787`; sessões e credenciais Xtream ficam no perfil local do usuário. O APK precisa de internet e do backend Render ativo.
 
+## Perfis e apoio
+
+Ao abrir, o app pergunta quem está assistindo. É possível criar até 10 perfis; favoritos e conteúdos recentes são separados por perfil, enquanto listas e configurações continuam compartilhadas neste dispositivo. O modo Kids exibe somente filmes e séries com classificação indicativa explícita de até 12 anos; canais ao vivo e conteúdos sem classificação confiável ficam ocultos. Notas numéricas ambíguas (como notas IMDb) não são tratadas como classificação etária.
+
+A página **Apoiar NEXA TV** está disponível no menu. O botão de contribuição via Pix permanece desativado até que a chave oficial seja configurada.
+
 | Comando | O que faz |
 |---|---|
 | `npm run dev` | Backend (8787) + interface (5173) |
 | `npm run build` | Checagem de tipos + build de produção (`dist/`) |
 | `npm run preview` | Backend + build de produção em http://127.0.0.1:4173 |
 | `npm run typecheck` | Só TypeScript |
-| `npm test` | Testes do parser M3U e do backend (com provedor IPTV simulado) |
+| `npm test` | Testes do parser M3U, perfis/Kids e backend (com provedor IPTV simulado) |
 | `npm run server` | Só o backend |
 
 No VS Code há também `.vscode/launch.json` para depurar o backend (F5).
@@ -70,10 +76,13 @@ No VS Code há também `.vscode/launch.json` para depurar o backend (F5).
 
 ```
 server/index.mjs        Backend: Xtream, proxy de mídia (TS/MP4/HLS), proxy de listas M3U
-src/App.tsx             Interface principal (navegação, busca, listas, favoritos)
+src/App.tsx             Interface principal (navegação, busca, listas e perfis)
 src/components/Player   Player (HLS.js + MPEG-TS.js + nativo) com fallback automático
 src/components/SeriesModal  Temporadas e episódios
-src/lib/m3u.ts          Parser M3U + classificação (canal/filme/série) + agrupamento de episódios
+src/components/ProfileSwitcher.tsx  Seletor e gerenciamento de perfis
+src/components/SupportPage.tsx      Página de apoio via Pix
+src/lib/profiles.ts     Persistência de perfis e regras conservadoras do modo Kids
+src/lib/m3u.ts          Parser M3U + classificação (canal/filme/série/etária) + agrupamento de episódios
 src/lib/xtream.ts       Cliente do backend (conexão, séries, sessão, M3U por URL)
 src/lib/storage.ts      IndexedDB (listas) e localStorage (favoritos)
 scripts/                Testes automatizados

@@ -50,6 +50,23 @@ test('classificação filme / ao vivo / sem grupo', () => {
   assert.equal(items.find(i => i.name === 'Sem grupo').group, 'Outros')
 })
 
+test('importa classificação etária explícita de M3U e ignora nota ambígua', () => {
+  const items = parseM3U(`#EXTM3U
+#EXTINF:-1 group-title="Filmes" age-rating="12",Filme para 12
+http://h/movie/1.mp4
+#EXTINF:-1 group-title="Filmes" tvg-rating="TV-14",Filme para 14
+http://h/movie/2.mp4
+#EXTINF:-1 group-title="Filmes" tvg-rating="8.5",Nota de avaliação
+http://h/movie/3.mp4
+#EXTINF:-1 group-title="Filmes" rating="10",Nota ambígua
+http://h/movie/4.mp4
+`)
+  assert.equal(items.find(i => i.name === 'Filme para 12').rating, '12 anos')
+  assert.equal(items.find(i => i.name === 'Filme para 14').rating, 'TV-14')
+  assert.equal(items.find(i => i.name === 'Nota de avaliação').rating, undefined)
+  assert.equal(items.find(i => i.name === 'Nota ambígua').rating, undefined)
+})
+
 test('episódios agrupados em uma série com temporadas ordenadas', () => {
   const items = parseM3U(SAMPLE, 'p1')
   const series = items.filter(i => i.kind === 'series')

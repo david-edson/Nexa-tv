@@ -10,6 +10,20 @@ function parseAttrs(header: string): Record<string, string> {
   return attrs
 }
 
+function getAgeRating(attrs: Record<string, string>): string | undefined {
+  const explicitAge = attrs['age-rating'] || attrs['rating-age'] || attrs['content-rating'] || attrs['tvg-age']
+  if (explicitAge) {
+    const value = explicitAge.trim()
+    return /^\d{1,2}$/.test(value) ? `${value} anos` : value
+  }
+
+  const tvgRating = attrs['tvg-rating']?.trim()
+  if (tvgRating && (/^(?:l|livre|g|tv-y|tv-g|tv-y7(?:-fv)?|tv-(?:10|12|14|16|18))$/i.test(tvgRating) ||
+    /^(?:10|12|14|16|18)\s*(?:anos?|years? old|\+)$/i.test(tvgRating) ||
+    /^\+(?:10|12|14|16|18)$/i.test(tvgRating))) return tvgRating
+  return undefined
+}
+
 // Separa "#EXTINF:-1 attrs...,Nome" na primeira vírgula FORA de aspas (nomes podem ter vírgula).
 function splitExtinf(line: string): { header: string; name: string } {
   let inQuote = false
@@ -160,7 +174,7 @@ export function groupSeriesItems(items: MediaItem[], idPrefix = 'x'): MediaItem[
 export function parseM3U(content: string, idPrefix = 'x'): MediaItem[] {
   const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/)
   const rawResult: MediaItem[] = []
-  let pending: { name: string; group: string; logo: string; tvgId: string } | null = null
+  let pending: { name: string; group: string; logo: string; tvgId: string; rating?: string } | null = null
   const runId = Math.random().toString(36).slice(2, 6)
 
   for (const rawLine of lines) {
@@ -174,7 +188,8 @@ export function parseM3U(content: string, idPrefix = 'x'): MediaItem[] {
         name: name || attrs['tvg-name'] || 'Canal sem nome',
         group: attrs['group-title'] || '',
         logo: attrs['tvg-logo'] || '',
-        tvgId: attrs['tvg-id'] || ''
+        tvgId: attrs['tvg-id'] || '',
+        rating: getAgeRating(attrs)
       }
     } else if (line.startsWith('#EXTGRP:') && pending && !pending.group) {
       pending.group = line.slice(8).trim()
@@ -182,7 +197,7 @@ export function parseM3U(content: string, idPrefix = 'x'): MediaItem[] {
       const group = pending.group || 'Outros'
       rawResult.push({
         id: `${idPrefix}-${runId}-${rawResult.length}`,
-        name: pending.name, group, logo: pending.logo, tvgId: pending.tvgId, url: line,
+        name: pending.name, group, logo: pending.logo, tvgId: pending.tvgId, rating: pending.rating, url: line,
         kind: detectMediaKind(pending.name, group, line)
       })
       pending = null

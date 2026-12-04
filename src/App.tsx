@@ -6,13 +6,17 @@ import {
 import { groupSeriesItems, parseM3U } from './lib/m3u'
 import { connectXtream, fetchM3uViaBackend, removeXtreamSession } from './lib/xtream'
 import { apiUrl } from './lib/api'
-import { loadFavorites, loadPlaylists, newId, saveFavorites, savePlaylists } from './lib/storage'
+import { loadPlaylists, newId, savePlaylists } from './lib/storage'
+import { isKidAppropriate, loadProfileStore, MAX_PROFILES, saveProfileStore } from './lib/profiles'
+import type { Profile } from './lib/profiles'
 import type { MediaItem, Playlist, SeriesDetails, SeriesEpisode } from './types'
 import Player from './components/Player'
 import SeriesModal from './components/SeriesModal'
 import StartupSplash from './components/StartupSplash'
+import ProfileSwitcher from './components/ProfileSwitcher'
+import SupportPage from './components/SupportPage'
 
-type Page = 'home' | 'live' | 'movies' | 'series' | 'favorites' | 'settings' | 'search'
+type Page = 'home' | 'live' | 'movies' | 'series' | 'favorites' | 'settings' | 'search' | 'support'
 
 const APP_VERSION = 'v2.0.0'
 
@@ -28,7 +32,8 @@ const nav: { id: Page; label: string; icon: typeof Tv }[] = [
   { id: 'movies', label: 'Filmes', icon: Film },
   { id: 'series', label: 'Séries', icon: Clapperboard },
   { id: 'favorites', label: 'Favoritos', icon: Heart },
-  { id: 'settings', label: 'Minhas listas', icon: Settings }
+  { id: 'settings', label: 'Minhas listas', icon: Settings },
+  { id: 'support', label: 'Apoiar NEXA TV', icon: Heart }
 ]
 
 function extractSessionIdFromPlaylist(playlist?: Playlist): string | undefined {
@@ -56,7 +61,9 @@ function buildPlayableItem(item: MediaItem): MediaItem {
 export default function App() {
   const [page, setPage] = useState<Page>('home')
   const [playlists, setPlaylists] = useState<Playlist[]>([])
-  const [favorites, setFavorites] = useState<string[]>(loadFavorites)
+  const [profileStore, setProfileStore] = useState(loadProfileStore)
+  const [profileChooserOpen, setProfileChooserOpen] = useState(profileStore.askOnStartup)
+  const [profileStorageError, setProfileStorageError] = useState('')
   const [active, setActive] = useState<MediaItem | null>(null)
   const [episodeContext, setEpisodeContext] = useState<ActiveEpisodeContext | null>(null)
   const [selectedSeries, setSelectedSeries] = useState<MediaItem | null>(null)
@@ -75,7 +82,17 @@ export default function App() {
   const fileRef = useRef<HTMLInputElement>(null)
 
   const allItems = useMemo(() => playlists.flatMap(p => groupSeriesItems(p.items, p.id.slice(0, 8))), [playlists])
+  const activeProfile = profileStore.profiles.find(profile => profile.id === profileStore.activeProfileId) || profileStore.profiles[0]
+  const favorites = activeProfile?.favorites || []
   const favoriteSet = useMemo(() => new Set(favorites), [favorites])
+  const profileItems = useMemo(
+    () => activeProfile?.isKids ? allItems.filter(isKidAppropriate) : allItems,
+    [activeProfile, allItems]
+  )
+  const recentItems = useMemo(() => {
+    const itemsById = new Map(profileItems.map(item => [item.id, item]))
+    return (activeProfile?.recent || []).map(id => itemsById.get(id)).filter((item): item is MediaItem => Boolean(item))
+  }, [activeProfile, profileItems])
 
   const seriesSessionMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -95,6 +112,16 @@ export default function App() {
     return () => { mounted = false }
   }, [])
 
+  useEffect(() => {
+    try {
+      saveProfileStore(profileStore)
+      setProfileStorageError('')
+    } catch (error) {
+      console.error('Não foi possível salvar os perfis:', error)
+      setProfileStorageError('Não foi possível salvar os perfis neste dispositivo.')
+    }
+  }, [profileStore])
+
   useEffect(() => { setVisibleCount(60) }, [page, deferredQuery, group])
 
   // Avisos fora da tela "Minhas listas" aparecem como toast e somem sozinhos.
@@ -105,7 +132,7 @@ export default function App() {
   }, [message, page])
 
   const filtered = useMemo(() => {
-    let items = allItems
+    let items = profileItems
     if (page === 'live') items = items.filter(i => i.kind === 'live')
     if (page === 'movies') items = items.filter(i => i.kind === 'movie')
     if (page === 'series') items = items.filter(i => i.kind === 'series')
@@ -119,25 +146,82 @@ export default function App() {
       items = items.filter(i => i.name.toLocaleLowerCase().includes(q))
     }
     return items
-  }, [allItems, page, favoriteSet, group, deferredQuery])
+  }, [profileItems, page, favoriteSet, group, deferredQuery])
 
   const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
 
   const groups = useMemo(() => {
     const targetKind = page === 'movies' ? 'movie' : page === 'series' ? 'series' : 'live'
-    return ['Todas', ...Array.from(new Set(allItems.filter(i => i.kind === targetKind).map(i => i.group))).sort()]
-  }, [allItems, page])
+    return ['Todas', ...Array.from(new Set(profileItems.filter(i => i.kind === targetKind).map(i => i.group))).sort()]
+  }, [profileItems, page])
 
-  const counts = useMemo(() => allItems.reduce((acc, item) => {
+  const counts = useMemo(() => profileItems.reduce((acc, item) => {
     if (item.kind === 'live') acc.live++
     else if (item.kind === 'movie') acc.movies++
     else if (item.kind === 'series') acc.series++
     return acc
-  }, { live: 0, movies: 0, series: 0 }), [allItems])
+  }, { live: 0, movies: 0, series: 0 }), [profileItems])
 
   function persist(next: Playlist[]) {
     setPlaylists(next)
     void savePlaylists(next).catch(() => setMessage('Não foi possível salvar a biblioteca.'))
+  }
+
+  function recordRecent(itemId: string) {
+    setProfileStore(current => ({
+      ...current,
+      profiles: current.profiles.map(profile => profile.id === current.activeProfileId
+        ? { ...profile, recent: [itemId, ...profile.recent.filter(id => id !== itemId)].slice(0, 24) }
+        : profile)
+    }))
+  }
+
+  function selectProfile(id: string) {
+    if (id !== profileStore.activeProfileId) clearActiveMedia()
+    setProfileStore(current => ({ ...current, activeProfileId: id }))
+    setProfileChooserOpen(false)
+    setPage('home')
+    setMobileMenu(false)
+  }
+
+  function clearActiveMedia() {
+    setSelectedSeries(null)
+    setActive(null)
+    setEpisodeContext(null)
+  }
+
+  function addProfile(profile: Pick<Profile, 'name' | 'avatar' | 'isKids'>) {
+    if (profileStore.profiles.length >= MAX_PROFILES) return
+    const newProfile: Profile = { ...profile, id: newId(), favorites: [], recent: [] }
+    setProfileStore(current => current.profiles.length >= MAX_PROFILES ? current : ({
+      ...current,
+      profiles: [...current.profiles, newProfile],
+      activeProfileId: newProfile.id
+    }))
+    clearActiveMedia()
+    setPage('home')
+    setProfileChooserOpen(false)
+  }
+
+  function updateProfile(id: string, changes: Partial<Pick<Profile, 'name' | 'avatar' | 'isKids'>>) {
+    if (id === profileStore.activeProfileId && changes.isKids !== undefined) clearActiveMedia()
+    setProfileStore(current => ({
+      ...current,
+      profiles: current.profiles.map(profile => profile.id === id ? { ...profile, ...changes } : profile)
+    }))
+  }
+
+  function removeProfile(id: string) {
+    if (id === profileStore.activeProfileId) clearActiveMedia()
+    setProfileStore(current => {
+      if (current.profiles.length <= 1) return current
+      const profiles = current.profiles.filter(profile => profile.id !== id)
+      return {
+        ...current,
+        profiles,
+        activeProfileId: current.activeProfileId === id ? profiles[0].id : current.activeProfileId
+      }
+    })
   }
 
   function handleSearchChange(value: string) {
@@ -226,9 +310,16 @@ export default function App() {
   }
 
   function toggleFavorite(item: MediaItem) {
-    const next = favorites.includes(item.id) ? favorites.filter(id => id !== item.id) : [...favorites, item.id]
-    setFavorites(next)
-    saveFavorites(next)
+    setProfileStore(current => ({
+      ...current,
+      profiles: current.profiles.map(profile => {
+        if (profile.id !== current.activeProfileId) return profile
+        const next = profile.favorites.includes(item.id)
+          ? profile.favorites.filter(id => id !== item.id)
+          : [...profile.favorites, item.id]
+        return { ...profile, favorites: next }
+      })
+    }))
   }
 
   function removePlaylist(id: string) {
@@ -242,6 +333,7 @@ export default function App() {
   }
 
   function handleSelectMedia(item: MediaItem) {
+    recordRecent(item.id)
     if (item.kind === 'series') {
       if (item.embeddedSeries || item.streamId) { setSelectedSeries(item); return }
       if (item.url) { setEpisodeContext(null); setActive(buildPlayableItem(item)); return }
@@ -252,6 +344,7 @@ export default function App() {
 
   function handlePlaySeriesEpisode(playableEpisode: MediaItem, ctx: { details: SeriesDetails; episode: SeriesEpisode }) {
     if (!selectedSeries) return
+    recordRecent(selectedSeries.id)
     setEpisodeContext({ details: ctx.details, episode: ctx.episode, seriesItem: selectedSeries })
     setActive(buildPlayableItem(playableEpisode))
   }
@@ -259,6 +352,7 @@ export default function App() {
   function handleSelectEpisodeFromPlayer(seasonNumber: number, episodeId: string) {
     if (!episodeContext) return
     const { details, seriesItem } = episodeContext
+    recordRecent(seriesItem.id)
     const ep = details.episodesBySeason[String(seasonNumber)]?.find(e => e.id === episodeId)
     if (!ep) return
     const playable = {
@@ -298,7 +392,7 @@ export default function App() {
   }
 
   const title = selectedSeries ? selectedSeries.name : page === 'search' ? 'Resultados da busca' : nav.find(n => n.id === page)?.label || 'Início'
-  const featured = allItems.find(i => i.kind === 'live') || allItems[0]
+  const featured = profileItems.find(i => i.kind === 'live') || profileItems[0]
 
   return (
     <div className="app-shell">
@@ -334,8 +428,19 @@ export default function App() {
               {query && <button onClick={() => handleSearchChange('')} aria-label="Limpar busca"><X size={14} /></button>}
             </div>
             <button className="add-list-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
+            <button
+              className="profile-menu-trigger"
+              onClick={() => setProfileChooserOpen(true)}
+              title={`Perfil: ${activeProfile.name} (trocar)`}
+              aria-label={`Perfil: ${activeProfile.name}. Trocar perfil`}
+            >
+              <span className="profile-menu-avatar">{activeProfile.avatar}</span>
+              <span className="profile-menu-name">{activeProfile.name}</span>
+            </button>
           </div>
         </header>
+
+        {profileStorageError && <div className="profile-storage-error" role="alert">{profileStorageError}</div>}
 
         {selectedSeries ? (
           <section className="page-wrap">
@@ -348,13 +453,16 @@ export default function App() {
           <>
             {page === 'home' && (
               <section className="page-wrap">
+                {activeProfile.isKids && (
+                  <div className="kids-safety-note"><ShieldCheck size={16} /> Modo Kids: somente conteúdos com classificação indicativa confiável de até 12 anos.</div>
+                )}
                 <div className="hero">
                   <div className="hero-content">
                     <div className="eyebrow"><span className="live-dot" /> SUA CENTRAL DE ENTRETENIMENTO</div>
                     <h1>Seu entretenimento.<br /><em>Suas telas.</em></h1>
                     <p>Todos os seus canais, filmes e séries em uma experiência única.</p>
                     <div className="hero-buttons">
-                      <button className="primary-btn" onClick={() => navigateTo('live')}><Play size={17} fill="currentColor" /> Explorar canais</button>
+                      <button className="primary-btn" onClick={() => navigateTo(activeProfile.isKids ? 'movies' : 'live')}><Play size={17} fill="currentColor" /> {activeProfile.isKids ? 'Explorar filmes' : 'Explorar canais'}</button>
                       <button className="secondary-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
                     </div>
                   </div>
@@ -380,7 +488,7 @@ export default function App() {
                 <SectionHeading title="Acesso rápido" subtitle="Continue de onde quiser." />
                 <div className="quick-grid">
                   {[
-                    { label: 'TV ao vivo', desc: 'Explore seus canais', icon: <Tv />, page: 'live' as Page },
+                    ...(!activeProfile.isKids ? [{ label: 'TV ao vivo', desc: 'Explore seus canais', icon: <Tv />, page: 'live' as Page }] : []),
                     { label: 'Filmes', desc: 'Sua biblioteca de filmes', icon: <Film />, page: 'movies' as Page },
                     { label: 'Séries', desc: 'Temporadas e episódios', icon: <Clapperboard />, page: 'series' as Page },
                     { label: 'Favoritos', desc: 'Seus conteúdos salvos', icon: <Heart />, page: 'favorites' as Page }
@@ -391,14 +499,25 @@ export default function App() {
                   ))}
                 </div>
 
+                {recentItems.length > 0 && (
+                  <>
+                    <SectionHeading title="Vistos recentemente" subtitle={`Perfil ${activeProfile.name}`} />
+                    <MediaGrid items={recentItems.slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
+                  </>
+                )}
                 <SectionHeading title="Adicionados recentemente" subtitle="Conteúdos disponíveis nas suas listas." />
-                {allItems.length ? <MediaGrid items={allItems.slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : <EmptyState onAdd={() => navigateTo('settings')} />}
+                {profileItems.length ? <MediaGrid items={profileItems.slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : activeProfile.isKids ? (
+                  <div className="empty-inline">Nenhum conteúdo com classificação confiável de até 12 anos foi encontrado. Confira as classificações fornecidas pela sua lista.</div>
+                ) : <EmptyState onAdd={() => navigateTo('settings')} />}
                 {featured && <div className="home-note"><ShieldCheck size={17} /> Suas listas são armazenadas neste dispositivo. O NEXA TV não fornece canais ou conteúdos.</div>}
               </section>
             )}
 
-            {page !== 'home' && page !== 'settings' && (
+            {page !== 'home' && page !== 'settings' && page !== 'support' && (
               <section className="page-wrap">
+                {activeProfile.isKids && (
+                  <div className="kids-safety-note"><ShieldCheck size={16} /> Modo Kids: canais ao vivo e conteúdos sem classificação confiável ficam ocultos.</div>
+                )}
                 <div className="page-heading">
                   <div>
                     <div className="eyebrow">SUA BIBLIOTECA</div>
@@ -430,8 +549,9 @@ export default function App() {
                 ) : (
                   <div className="empty-state">
                     <div className="empty-icon"><Tv /></div>
-                    <h3>Nenhum conteúdo encontrado</h3><p>Adicione uma lista IPTV ou ajuste sua busca.</p>
-                    <button className="primary-btn" onClick={() => navigateTo('settings')}><Plus size={16} /> Adicionar lista</button>
+                    <h3>{activeProfile.isKids ? 'Nenhum conteúdo liberado neste perfil' : 'Nenhum conteúdo encontrado'}</h3>
+                    <p>{activeProfile.isKids ? 'O modo Kids mostra somente filmes e séries com classificação indicativa confiável de até 12 anos. Conteúdos sem classificação e canais ao vivo ficam ocultos.' : 'Adicione uma lista IPTV ou ajuste sua busca.'}</p>
+                    {!activeProfile.isKids && <button className="primary-btn" onClick={() => navigateTo('settings')}><Plus size={16} /> Adicionar lista</button>}
                   </div>
                 )}
               </section>
@@ -488,6 +608,8 @@ export default function App() {
                 ) : <div className="empty-inline">Nenhuma lista conectada ainda.</div>}
               </section>
             )}
+
+            {page === 'support' && <SupportPage />}
           </>
         )}
 
@@ -506,6 +628,19 @@ export default function App() {
         seriesDetails={episodeContext?.details} currentEpisode={episodeContext?.episode}
         onSelectSeriesEpisode={episodeContext ? handleSelectEpisodeFromPlayer : undefined}
       />
+      {profileChooserOpen && (
+        <ProfileSwitcher
+          profiles={profileStore.profiles}
+          activeProfileId={profileStore.activeProfileId}
+          askOnStartup={profileStore.askOnStartup}
+          onSelect={selectProfile}
+          onClose={() => setProfileChooserOpen(false)}
+          onAskOnStartupChange={value => setProfileStore(current => ({ ...current, askOnStartup: value }))}
+          onAdd={addProfile}
+          onUpdate={updateProfile}
+          onRemove={removeProfile}
+        />
+      )}
     </div>
   )
 }
