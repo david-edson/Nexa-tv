@@ -1,11 +1,15 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Tv, Film, Clapperboard, Search, Plus, Settings, Heart, Play,
-  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck
+  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck, RefreshCw
 } from 'lucide-react'
+import { App as CapacitorApp } from '@capacitor/app'
+import { Capacitor } from '@capacitor/core'
 import { groupSeriesItems, parseM3U } from './lib/m3u'
 import { shouldUseTvLayout } from './lib/device'
-import { connectXtream, fetchM3uViaBackend, fetchXtreamCatalogPage, removeXtreamSession } from './lib/xtream'
+import { connectXtream, fetchM3uViaBackend, fetchXtreamCatalogPage, refreshXtreamSession, removeXtreamSession } from './lib/xtream'
+import { preservePlaylistItemIds } from './lib/playlist-identity'
+import { nearestSpatialIndex, type SpatialDirection } from './lib/spatial-navigation'
 import { apiUrl } from './lib/api'
 import { loadPlaylists, newId, savePlaylists } from './lib/storage'
 import { isKidAppropriate, loadProfileStore, MAX_PROFILES, saveProfileStore } from './lib/profiles'
@@ -25,6 +29,15 @@ type ActiveEpisodeContext = {
   details: SeriesDetails
   episode: SeriesEpisode
   seriesItem: MediaItem
+}
+
+type PlaylistRefreshResult = {
+  id: string
+  refreshedXtream: boolean
+  update?: Partial<Playlist>
+  warnings: string[]
+  error?: string
+  local?: boolean
 }
 
 type AppProps = { legacy?: boolean }
@@ -89,6 +102,76 @@ function readFileAsText(file: File): Promise<string> {
   })
 }
 
+function getSpatialDirection(event: KeyboardEvent): SpatialDirection | null {
+  const key = ({
+    19: 'ArrowUp', 20: 'ArrowDown', 21: 'ArrowLeft', 22: 'ArrowRight',
+    37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown'
+  } as Record<number, string>)[event.keyCode] || event.key
+  if (key === 'ArrowUp') return 'up'
+  if (key === 'ArrowDown') return 'down'
+  if (key === 'ArrowLeft') return 'left'
+  if (key === 'ArrowRight') return 'right'
+  return null
+}
+
+type TvTextInput = HTMLInputElement | HTMLTextAreaElement
+type LockableScreenOrientation = ScreenOrientation & {
+  lock?: (orientation: 'landscape') => Promise<void>
+  unlock?: () => void
+}
+
+function getTvTextInput(target: EventTarget | null): TvTextInput | null {
+  if (!(target instanceof HTMLElement) || target.dataset.tvInput !== 'true') return null
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return target
+  return null
+}
+
+function getRemoteKey(event: KeyboardEvent): string {
+  const key = ({
+    4: 'Escape', 13: 'Enter', 19: 'ArrowUp', 20: 'ArrowDown',
+    21: 'ArrowLeft', 22: 'ArrowRight', 23: 'DpadCenter',
+    37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown',
+    66: 'Enter', 111: 'Escape'
+  } as Record<number, string>)[event.keyCode] || event.key
+  if (key === 'Select') return 'DpadCenter'
+  if (key === 'Back' || key === 'BrowserBack' || key === 'GoBack') return 'Escape'
+  return key
+}
+
+function prepareTvInputForNavigation(input: TvTextInput): void {
+  if (input.dataset.tvEditing === 'true') return
+  input.readOnly = true
+  input.dataset.tvEditing = 'false'
+}
+
+function exitTvInputEditing(input: TvTextInput): void {
+  input.readOnly = true
+  input.dataset.tvEditing = 'false'
+  input.blur()
+  input.focus()
+}
+
+function requestTvFullscreen(): void {
+  const orientation = screen.orientation as LockableScreenOrientation | undefined
+  const root = document.documentElement
+  if (!root.requestFullscreen) return
+  void root.requestFullscreen()
+    .then(() => orientation?.lock?.('landscape'))
+    .catch(error => console.warn('Fullscreen/orientação não disponíveis; usando o player em tela cheia visual:', error))
+}
+
+function releaseTvFullscreen(): void {
+  const orientation = screen.orientation as LockableScreenOrientation | undefined
+  if (document.fullscreenElement && document.exitFullscreen) {
+    void document.exitFullscreen().catch(error => console.warn('Não foi possível sair do modo fullscreen:', error))
+  }
+  try {
+    orientation?.unlock?.()
+  } catch (error) {
+    console.warn('Não foi possível liberar a orientação da tela:', error)
+  }
+}
+
 export default function App({ legacy = false }: AppProps) {
   const [tvLayout, setTvLayout] = useState(detectTvLayout)
   const [page, setPage] = useState<Page>('home')
@@ -117,7 +200,66 @@ export default function App({ legacy = false }: AppProps) {
   const [remoteHasMore, setRemoteHasMore] = useState(false)
   const [remoteLoading, setRemoteLoading] = useState(false)
   const [remoteError, setRemoteError] = useState('')
+  const [refreshingLists, setRefreshingLists] = useState(false)
+  const [remoteRefreshKey, setRemoteRefreshKey] = useState(0)
   const fileRef = useRef<HTMLInputElement>(null)
+  const playlistsRef = useRef(playlists)
+  const appBackHandlerRef = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    playlistsRef.current = playlists
+  }, [playlists])
+
+  useEffect(() => {
+    appBackHandlerRef.current = () => {
+      const focusedInput = getTvTextInput(document.activeElement)
+      if (tvLayout && focusedInput?.dataset.tvEditing === 'true') {
+        exitTvInputEditing(focusedInput)
+        return
+      }
+      if (active) {
+        closePlayer()
+        return
+      }
+      if (profileChooserOpen) {
+        setProfileChooserOpen(false)
+        return
+      }
+      if (selectedSeries) {
+        setSelectedSeries(null)
+        return
+      }
+      if (mobileMenu) {
+        setMobileMenu(false)
+        return
+      }
+      if (page !== 'home') {
+        setPage('home')
+        return
+      }
+      void CapacitorApp.exitApp().catch(error => console.error('Não foi possível fechar o aplicativo:', error))
+    }
+  }, [active, profileChooserOpen, selectedSeries, mobileMenu, page, tvLayout])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let disposed = false
+    let listener: import('@capacitor/core').PluginListenerHandle | undefined
+    void CapacitorApp.addListener('backButton', () => appBackHandlerRef.current())
+      .then(handle => {
+        if (disposed) {
+          void handle.remove().catch(error => console.error('Não foi possível remover o listener do botão Voltar:', error))
+        }
+        else listener = handle
+      })
+      .catch(error => console.error('Não foi possível registrar o botão Voltar do Android:', error))
+    return () => {
+      disposed = true
+      if (listener) {
+        void listener.remove().catch(error => console.error('Não foi possível remover o listener do botão Voltar:', error))
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const updateTvLayout = () => setTvLayout(detectTvLayout())
@@ -128,6 +270,61 @@ export default function App({ legacy = false }: AppProps) {
       window.removeEventListener('orientationchange', updateTvLayout)
     }
   }, [])
+
+  useEffect(() => {
+    if (!tvLayout) return
+
+    const onFocusIn = (event: FocusEvent) => {
+      const input = getTvTextInput(event.target)
+      if (input) prepareTvInputForNavigation(input)
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      const input = getTvTextInput(event.target)
+      if (!input || input.dataset.tvEditing !== 'true') return
+      input.readOnly = true
+      input.dataset.tvEditing = 'false'
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const input = getTvTextInput(event.target)
+      if (!input) return
+      input.dataset.tvEditing = 'true'
+      input.readOnly = false
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      const input = getTvTextInput(document.activeElement)
+      if (!input) return
+      const key = getRemoteKey(event)
+      const editing = input.dataset.tvEditing === 'true'
+      if (editing && (key === 'Enter' || key === 'Escape')) {
+        event.preventDefault()
+        event.stopPropagation()
+        exitTvInputEditing(input)
+        return
+      }
+      if (!editing && (key === 'Enter' || key === 'DpadCenter')) {
+        event.preventDefault()
+        event.stopPropagation()
+        input.dataset.tvEditing = 'true'
+        input.readOnly = false
+        input.focus()
+      }
+    }
+
+    window.addEventListener('focusin', onFocusIn, true)
+    window.addEventListener('focusout', onFocusOut, true)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('focusin', onFocusIn, true)
+      window.removeEventListener('focusout', onFocusOut, true)
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+      document.querySelectorAll<TvTextInput>('[data-tv-input="true"]').forEach(input => {
+        input.readOnly = false
+        delete input.dataset.tvEditing
+      })
+    }
+  }, [tvLayout])
 
   const allItems = useMemo(() => playlists.reduce<MediaItem[]>(
     (items, playlist) => items.concat(groupSeriesItems(playlist.items, playlist.id.slice(0, 8))),
@@ -167,7 +364,11 @@ export default function App({ legacy = false }: AppProps) {
 
   useEffect(() => {
     let mounted = true
-    loadPlaylists().then(items => { if (mounted) setPlaylists(items) })
+    loadPlaylists().then(items => {
+      if (!mounted) return
+      playlistsRef.current = items
+      setPlaylists(items)
+    })
     return () => { mounted = false }
   }, [])
 
@@ -229,66 +430,82 @@ export default function App({ legacy = false }: AppProps) {
     })
 
     return () => { active = false }
-  }, [remotePlaylists, page, group, deferredQuery, favorites, activeProfile.isKids, pageSize])
+  }, [remotePlaylists, page, group, deferredQuery, favorites, activeProfile.isKids, pageSize, remoteRefreshKey])
 
   useEffect(() => {
-    if (!legacy) return
+    if (!legacy && !tvLayout) return
 
     function moveFocus(event: KeyboardEvent) {
-      const key = event.key || ({ 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown' } as Record<number, string>)[event.keyCode]
-      if (!key) return
-      const direction = key.replace('Arrow', '').toLowerCase()
-      if (direction !== 'up' && direction !== 'down' && direction !== 'left' && direction !== 'right') return
+      const direction = getSpatialDirection(event)
+      if (!direction) return
 
       const active = document.activeElement as HTMLElement | null
-      if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return
+      if (active?.tagName === 'SELECT') return
+      if (active && /^(INPUT|TEXTAREA)$/.test(active.tagName)) {
+        const textInput = getTvTextInput(active)
+        if (!tvLayout || !textInput || textInput.dataset.tvEditing === 'true') return
+      }
+      if (active?.getAttribute('role') === 'slider' && (direction === 'left' || direction === 'right')) return
 
-      const scope = document.querySelector('[role="dialog"][aria-modal="true"]') || document
-      const matches = scope.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])')
+      const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
+      const scope = dialogs.length ? dialogs[dialogs.length - 1] : document
+      const matches = scope.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [role="slider"], [tabindex]:not([tabindex="-1"])')
       const candidates: HTMLElement[] = []
       for (let index = 0; index < matches.length; index++) {
         const candidate = matches[index]
-        if (candidate.getClientRects().length > 0 && candidate.getAttribute('aria-hidden') !== 'true') candidates.push(candidate)
+        let visible = candidate.getClientRects().length > 0
+        let ancestor: HTMLElement | null = candidate
+        while (visible && ancestor) {
+          const style = window.getComputedStyle(ancestor)
+          visible = ancestor.getAttribute('aria-hidden') !== 'true' &&
+            style.display !== 'none' &&
+            style.visibility !== 'hidden' &&
+            Number(style.opacity) > 0.05 &&
+            style.pointerEvents !== 'none'
+          ancestor = ancestor.parentElement
+        }
+        if (visible && !candidate.matches(':disabled')) candidates.push(candidate)
       }
       if (!candidates.length) return
 
+      const focusCandidate = (candidate: HTMLElement) => {
+        const input = getTvTextInput(candidate)
+        if (tvLayout && input) prepareTvInputForNavigation(input)
+        candidate.focus()
+        try {
+          candidate.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        } catch {
+          candidate.scrollIntoView(false)
+        }
+      }
+
       if (!active || candidates.indexOf(active) < 0 || !scope.contains(active)) {
-        candidates[0].focus()
+        focusCandidate(candidates[0])
         event.preventDefault()
         return
       }
 
-      const currentRect = active.getBoundingClientRect()
-      const currentX = currentRect.left + currentRect.width / 2
-      const currentY = currentRect.top + currentRect.height / 2
-      let nearest: HTMLElement | null = null
-      let nearestScore = Infinity
-
-      for (const candidate of candidates) {
-        if (candidate === active) continue
-        const rect = candidate.getBoundingClientRect()
-        const dx = rect.left + rect.width / 2 - currentX
-        const dy = rect.top + rect.height / 2 - currentY
-        const primary = direction === 'up' ? -dy : direction === 'down' ? dy : direction === 'left' ? -dx : dx
-        if (primary <= 0) continue
-        const cross = direction === 'up' || direction === 'down' ? Math.abs(dx) : Math.abs(dy)
-        const score = primary + cross * 1.5
-        if (score < nearestScore) {
-          nearest = candidate
-          nearestScore = score
-        }
+      const findNeighbor = (pool: HTMLElement[]) => {
+        const neighbors = pool.filter(candidate => candidate !== active)
+        const currentRect = active.getBoundingClientRect()
+        const index = nearestSpatialIndex(currentRect, neighbors.map(candidate => {
+          const rect = candidate.getBoundingClientRect()
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+        }), direction)
+        return index === null ? null : neighbors[index]
       }
-
+      const region = active.closest<HTMLElement>('.sidebar, .topbar, .page-wrap, .app-footer')
+      const localNeighbor = region ? findNeighbor(candidates.filter(candidate => region.contains(candidate))) : null
+      const nearest = localNeighbor || findNeighbor(candidates)
       if (nearest) {
         event.preventDefault()
-        nearest.focus()
-        nearest.scrollIntoView(false)
+        focusCandidate(nearest)
       }
     }
 
     window.addEventListener('keydown', moveFocus)
     return () => window.removeEventListener('keydown', moveFocus)
-  }, [legacy])
+  }, [legacy, tvLayout])
 
   useEffect(() => {
     if (!legacy || !profileChooserOpen) return
@@ -332,6 +549,14 @@ export default function App({ legacy = false }: AppProps) {
   }, [profileItems, remoteItems, page, favoriteSet, group, deferredQuery])
 
   const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
+  const liveChannels = useMemo(() => {
+    const seen = new Set<string>()
+    return [...profileItems, ...remoteItems].filter(item => {
+      if (item.kind !== 'live' || seen.has(item.id)) return false
+      seen.add(item.id)
+      return true
+    })
+  }, [profileItems, remoteItems])
 
   const groups = useMemo(() => {
     const targetKind = page === 'movies' ? 'movie' : page === 'series' ? 'series' : 'live'
@@ -357,8 +582,86 @@ export default function App({ legacy = false }: AppProps) {
   }), [profileItems, remotePlaylists])
 
   function persist(next: Playlist[]) {
+    playlistsRef.current = next
     setPlaylists(next)
-    void savePlaylists(next).catch(() => setMessage('Não foi possível salvar a biblioteca.'))
+    void savePlaylists(next).catch(error => {
+      console.error('Não foi possível salvar a biblioteca:', error)
+      setMessage('Não foi possível salvar a biblioteca.')
+    })
+  }
+
+  async function refreshLists() {
+    if (refreshingLists) return
+    const currentPlaylists = playlistsRef.current
+    if (!currentPlaylists.length) {
+      setMessage('Não há listas para atualizar.')
+      return
+    }
+
+    setRefreshingLists(true)
+    setMessage('Atualizando suas listas...')
+    const results: PlaylistRefreshResult[] = await Promise.all(currentPlaylists.map(async playlist => {
+      try {
+        if (playlist.sessionId) {
+          const catalog = await refreshXtreamSession(playlist.sessionId, Boolean(playlist.catalogCounts))
+          return {
+            id: playlist.id,
+            refreshedXtream: true,
+            update: {
+              items: catalog.paged ? playlist.items : preservePlaylistItemIds(playlist.items, catalog.items),
+              catalogCounts: catalog.catalogCounts,
+              catalogCategories: catalog.catalogCategories
+            } satisfies Partial<Playlist>,
+            warnings: catalog.warnings || []
+          }
+        }
+
+        if (/^https?:\/\//i.test(playlist.source)) {
+          const content = await fetchM3uViaBackend(playlist.source)
+          const items = parseM3U(content, playlist.id.slice(0, 8))
+          if (!items.length) throw new Error('O endereço não retornou itens M3U válidos.')
+          return {
+            id: playlist.id,
+            refreshedXtream: false,
+            update: { items: preservePlaylistItemIds(playlist.items, items) } satisfies Partial<Playlist>,
+            warnings: []
+          }
+        }
+
+        return { id: playlist.id, refreshedXtream: false, local: true, warnings: [] }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : 'Erro inesperado ao atualizar.'
+        console.error(`Não foi possível atualizar a lista "${playlist.name}":`, error)
+        return { id: playlist.id, refreshedXtream: false, error: detail, warnings: [] }
+      }
+    }))
+
+    try {
+      const updates = new Map(results.filter(result => result.update).map(result => [result.id, result.update!]))
+      if (updates.size) {
+        persist(playlistsRef.current.map(playlist => ({
+          ...playlist,
+          ...(updates.get(playlist.id) || {})
+        })))
+      }
+      if (results.some(result => result.refreshedXtream && !result.error)) {
+        setRemoteRefreshKey(key => key + 1)
+      }
+
+      const successful = results.filter(result => result.update).length
+      const warnings = results.flatMap(result => result.warnings)
+      const failures = results.filter(result => result.error)
+      const localLists = results.filter(result => result.local).length
+      const summary = [
+        `${successful} lista(s) atualizada(s)`,
+        failures.length ? `${failures.length} falha(s): ${failures.map(result => result.error).join(' · ')}` : '',
+        warnings.length ? `Avisos do provedor: ${warnings.join(' · ')}` : '',
+        localLists ? `${localLists} arquivo(s) local(is) precisam ser importados novamente para receber mudanças` : ''
+      ].filter(Boolean).join('. ')
+      setMessage(`${summary || 'Nenhuma lista online para atualizar.'}.`)
+    } finally {
+      setRefreshingLists(false)
+    }
   }
 
   async function loadMoreRemote() {
@@ -582,13 +885,25 @@ export default function App({ legacy = false }: AppProps) {
     setMessage('Lista removida.')
   }
 
+  function closePlayer() {
+    setActive(null)
+    setEpisodeContext(null)
+    if (tvLayout) releaseTvFullscreen()
+  }
+
   function handleSelectMedia(item: MediaItem) {
     recordRecent(item.id)
     if (item.kind === 'series') {
       if (item.embeddedSeries || item.streamId) { setSelectedSeries(item); return }
-      if (item.url) { setEpisodeContext(null); setActive(buildPlayableItem(item)); return }
+      if (item.url) {
+        setEpisodeContext(null)
+        if (tvLayout) requestTvFullscreen()
+        setActive(buildPlayableItem(item))
+        return
+      }
     }
     setEpisodeContext(null)
+    if (tvLayout) requestTvFullscreen()
     setActive(buildPlayableItem(item))
   }
 
@@ -596,6 +911,7 @@ export default function App({ legacy = false }: AppProps) {
     if (!selectedSeries) return
     recordRecent(selectedSeries.id)
     setEpisodeContext({ details: ctx.details, episode: ctx.episode, seriesItem: selectedSeries })
+    if (tvLayout) requestTvFullscreen()
     setActive(buildPlayableItem(playableEpisode))
   }
 
@@ -618,20 +934,37 @@ export default function App({ legacy = false }: AppProps) {
   const nextEpisodeInfo = useMemo(() => {
     if (!episodeContext) return null
     const { details, episode } = episodeContext
-    const currentSeasonEpisodes = details.episodesBySeason[String(episode.season)] || []
-    const idx = currentSeasonEpisodes.findIndex(e => e.id === episode.id)
-    if (idx >= 0 && idx + 1 < currentSeasonEpisodes.length) return currentSeasonEpisodes[idx + 1]
-    const nextSeason = details.seasons.find(s => s.seasonNumber > episode.season)
-    if (nextSeason) {
-      const nextSeasonEps = details.episodesBySeason[String(nextSeason.seasonNumber)] || []
-      if (nextSeasonEps.length > 0) return nextSeasonEps[0]
-    }
-    return null
+    const sequence = details.seasons.flatMap(season => details.episodesBySeason[String(season.seasonNumber)] || [])
+    const index = sequence.findIndex(item => item.id === episode.id)
+    return index >= 0 ? sequence[index + 1] || null : null
   }, [episodeContext])
+
+  const previousEpisodeInfo = useMemo(() => {
+    if (!episodeContext) return null
+    const { details, episode } = episodeContext
+    const sequence = details.seasons.flatMap(season => details.episodesBySeason[String(season.seasonNumber)] || [])
+    const index = sequence.findIndex(item => item.id === episode.id)
+    return index > 0 ? sequence[index - 1] : null
+  }, [episodeContext])
+
+  const liveChannelIndex = active?.kind === 'live' ? liveChannels.findIndex(channel => channel.id === active.id) : -1
+  const previousLiveChannel = liveChannelIndex > 0 ? liveChannels[liveChannelIndex - 1] : null
+  const nextLiveChannel = liveChannelIndex >= 0 ? liveChannels[liveChannelIndex + 1] || null : null
+
+  function playPreviousEpisode() {
+    if (!previousEpisodeInfo) return
+    handleSelectEpisodeFromPlayer(previousEpisodeInfo.season, previousEpisodeInfo.id)
+  }
 
   function playNextEpisode() {
     if (!episodeContext || !nextEpisodeInfo) return
     handleSelectEpisodeFromPlayer(nextEpisodeInfo.season, nextEpisodeInfo.id)
+  }
+
+  function playLiveChannel(channel: MediaItem | null) {
+    if (!channel) return
+    recordRecent(channel.id)
+    setActive(buildPlayableItem(channel))
   }
 
   function navigateTo(target: Page) {
@@ -674,9 +1007,20 @@ export default function App({ legacy = false }: AppProps) {
           <div className="top-actions">
             <div className="search-box">
               <Search size={17} />
-              <input value={query} onChange={e => handleSearchChange(e.target.value)} placeholder="Buscar canais, filmes e séries..." />
+              <input data-tv-input="true" value={query} onChange={e => handleSearchChange(e.target.value)} placeholder="Buscar canais, filmes e séries..." />
               {query && <button onClick={() => handleSearchChange('')} aria-label="Limpar busca"><X size={14} /></button>}
             </div>
+            <button
+              className="refresh-list-btn"
+              onClick={() => void refreshLists()}
+              disabled={refreshingLists}
+              tabIndex={0}
+              aria-label={refreshingLists ? 'Atualizando listas' : 'Recarregar listas'}
+              title={refreshingLists ? 'Atualizando listas...' : 'Recarregar listas'}
+            >
+              <RefreshCw size={17} className={refreshingLists ? 'spin' : ''} />
+              <span>{refreshingLists ? 'Atualizando' : 'Recarregar lista'}</span>
+            </button>
             <button className="add-list-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
             <button
               className="profile-menu-trigger"
@@ -826,7 +1170,7 @@ export default function App({ legacy = false }: AppProps) {
                   <div className="settings-card">
                     <div className="settings-card-head"><span className="settings-icon"><Upload /></span><div><h3>Importar arquivo M3U</h3><p>Selecione um arquivo .m3u ou .m3u8 do seu computador.</p></div></div>
                     <label className="field-label">Nome da lista (opcional)</label>
-                    <input className="field" value={listName} onChange={e => setListName(e.target.value)} placeholder="Ex.: Minha TV" />
+                    <input data-tv-input="true" className="field" value={listName} onChange={e => setListName(e.target.value)} placeholder="Ex.: Minha TV" />
                     <input ref={fileRef} type="file" accept=".m3u,.m3u8,.txt" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; void importFile(f) }} />
                     <button className="primary-btn full-btn" onClick={() => fileRef.current?.click()}><Upload size={17} /> Escolher arquivo</button>
                   </div>
@@ -834,19 +1178,19 @@ export default function App({ legacy = false }: AppProps) {
                   <div className="settings-card">
                     <div className="settings-card-head"><span className="settings-icon"><Link2 /></span><div><h3>Adicionar por URL</h3><p>Informe o endereço direto de uma lista M3U.</p></div></div>
                     <label className="field-label">Nome da lista</label>
-                    <input className="field" value={listName} onChange={e => setListName(e.target.value)} placeholder="Ex.: Lista pessoal" />
+                    <input data-tv-input="true" className="field" value={listName} onChange={e => setListName(e.target.value)} placeholder="Ex.: Lista pessoal" />
                     <label className="field-label">URL M3U</label>
-                    <input className="field" value={m3uUrl} onChange={e => setM3uUrl(e.target.value)} placeholder="https://servidor.com/lista.m3u" />
+                    <input data-tv-input="true" className="field" value={m3uUrl} onChange={e => setM3uUrl(e.target.value)} placeholder="https://servidor.com/lista.m3u" />
                     <button className="primary-btn full-btn" onClick={importUrl} disabled={importingUrl}><Plus size={17} /> {importingUrl ? 'Baixando lista...' : 'Conectar lista'}</button>
                   </div>
 
                   <div className="settings-card xtream-card">
                     <div className="settings-card-head"><span className="settings-icon"><MonitorPlay /></span><div><h3>Xtream Codes API</h3><p>Conecte usando os dados fornecidos pelo seu provedor autorizado.</p></div></div>
                     <label className="field-label">URL do servidor</label>
-                    <input className="field" value={xtream.server} onChange={e => setXtream({ ...xtream, server: e.target.value })} placeholder="https://servidor.com:8080" />
+                    <input data-tv-input="true" className="field" value={xtream.server} onChange={e => setXtream({ ...xtream, server: e.target.value })} placeholder="https://servidor.com:8080" />
                     <div className="field-row">
-                      <div><label className="field-label">Usuário</label><input className="field" value={xtream.username} onChange={e => setXtream({ ...xtream, username: e.target.value })} placeholder="Usuário" /></div>
-                      <div><label className="field-label">Senha</label><input className="field" type="password" value={xtream.password} onChange={e => setXtream({ ...xtream, password: e.target.value })} placeholder="Senha" /></div>
+                      <div><label className="field-label">Usuário</label><input data-tv-input="true" className="field" value={xtream.username} onChange={e => setXtream({ ...xtream, username: e.target.value })} placeholder="Usuário" /></div>
+                      <div><label className="field-label">Senha</label><input data-tv-input="true" className="field" type="password" value={xtream.password} onChange={e => setXtream({ ...xtream, password: e.target.value })} placeholder="Senha" /></div>
                     </div>
                     <button className="primary-btn full-btn" onClick={importXtream} disabled={connectingXtream}><Plus size={17} /> {connectingXtream ? 'Conectando e importando...' : 'Conectar Xtream'}</button>
                     {xtreamFeedback && <div className={`xtream-feedback ${xtreamFeedback.type}`} role={xtreamFeedback.type === 'error' ? 'alert' : 'status'} aria-live="polite">{xtreamFeedback.text}</div>}
@@ -882,9 +1226,19 @@ export default function App({ legacy = false }: AppProps) {
 
       <Player
         key={active?.id ?? 'none'}
-        item={active} onClose={() => setActive(null)}
-        onNextEpisode={nextEpisodeInfo ? playNextEpisode : undefined}
-        nextEpisodeLabel={nextEpisodeInfo ? `T${String(nextEpisodeInfo.season).padStart(2, '0')}E${String(nextEpisodeInfo.episodeNum).padStart(2, '0')} · ${nextEpisodeInfo.title}` : undefined}
+        item={active} onClose={closePlayer} tvMode={tvLayout}
+        onNextItem={active?.kind === 'live'
+          ? nextLiveChannel ? () => playLiveChannel(nextLiveChannel) : undefined
+          : nextEpisodeInfo ? playNextEpisode : undefined}
+        nextItemLabel={active?.kind === 'live'
+          ? nextLiveChannel?.name
+          : nextEpisodeInfo ? `T${String(nextEpisodeInfo.season).padStart(2, '0')}E${String(nextEpisodeInfo.episodeNum).padStart(2, '0')} · ${nextEpisodeInfo.title}` : undefined}
+        onPreviousItem={active?.kind === 'live'
+          ? previousLiveChannel ? () => playLiveChannel(previousLiveChannel) : undefined
+          : previousEpisodeInfo ? playPreviousEpisode : undefined}
+        previousItemLabel={active?.kind === 'live'
+          ? previousLiveChannel?.name
+          : previousEpisodeInfo ? `T${String(previousEpisodeInfo.season).padStart(2, '0')}E${String(previousEpisodeInfo.episodeNum).padStart(2, '0')} · ${previousEpisodeInfo.title}` : undefined}
         seriesDetails={episodeContext?.details} currentEpisode={episodeContext?.episode}
         onSelectSeriesEpisode={episodeContext ? handleSelectEpisodeFromPlayer : undefined}
       />

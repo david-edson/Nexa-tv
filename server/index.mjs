@@ -438,6 +438,70 @@ function buildSeriesDetails(raw, sid, seriesId) {
   }
 }
 
+function buildXtreamCatalog(sid, live, movies, series, liveCategories, movieCategories, seriesCategories) {
+  const categoryMap = list => new Map(arr(list).map(category => [String(category.category_id), category.category_name]))
+  const liveGroups = categoryMap(liveCategories)
+  const movieGroups = categoryMap(movieCategories)
+  const seriesGroups = categoryMap(seriesCategories)
+  const previousIds = new Map(arr(xtreamCatalogs.get(sid)?.items).map(item => [
+    `${item.kind}:${item.streamId}`,
+    item.id
+  ]))
+  const items = []
+
+  arr(live).forEach((item, index) => items.push({
+    id: previousIds.get(`live:${item.stream_id}`) || `xt-live-${item.stream_id}-${index}`,
+    streamId: String(item.stream_id),
+    sessionId: sid,
+    name: item.name,
+    group: liveGroups.get(String(item.category_id)) || 'Outros',
+    logo: item.stream_icon || undefined,
+    url: `/api/media/${sid}/live/${item.stream_id}.ts`,
+    kind: 'live',
+    categoryId: String(item.category_id ?? '')
+  }))
+  arr(movies).forEach((item, index) => items.push({
+    id: previousIds.get(`movie:${item.stream_id}`) || `xt-movie-${item.stream_id}-${index}`,
+    streamId: String(item.stream_id),
+    sessionId: sid,
+    name: item.name,
+    group: movieGroups.get(String(item.category_id)) || 'Outros',
+    logo: item.stream_icon || undefined,
+    url: `/api/media/${sid}/movie/${item.stream_id}.${cleanExt(item.container_extension)}`,
+    kind: 'movie',
+    extension: cleanExt(item.container_extension),
+    rating: str(item.rating)
+  }))
+  arr(series).forEach((item, index) => items.push({
+    id: previousIds.get(`series:${item.series_id}`) || `xt-series-${item.series_id}-${index}`,
+    streamId: String(item.series_id),
+    sessionId: sid,
+    name: item.name,
+    group: seriesGroups.get(String(item.category_id)) || 'Outros',
+    logo: item.cover || undefined,
+    url: '',
+    kind: 'series',
+    plot: str(item.plot),
+    rating: str(item.rating),
+    genre: str(item.genre),
+    year: str(item.releaseDate || item.release_date)
+  }))
+
+  return {
+    items,
+    catalogCounts: {
+      live: arr(live).length,
+      movie: arr(movies).length,
+      series: arr(series).length
+    },
+    catalogCategories: {
+      live: arr(liveCategories).map(category => category.category_name).filter(Boolean),
+      movie: arr(movieCategories).map(category => category.category_name).filter(Boolean),
+      series: arr(seriesCategories).map(category => category.category_name).filter(Boolean)
+    }
+  }
+}
+
 // ───────────────────────── Rotas ─────────────────────────
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
@@ -560,49 +624,89 @@ const server = http.createServer(async (req, res) => {
         throw new ApiError(`O acesso foi validado, mas o provedor retornou 0 canais, filmes e séries. Confira o endereço e a assinatura da conta.${detail}`, 422)
       }
 
-      const catMap = list => new Map(arr(list).map(c => [String(c.category_id), c.category_name]))
-      const liveCats = catMap(lc), movieCats = catMap(mc), seriesCats = catMap(sc)
       const sid = findOrCreateSession(creds)
       saveSessions()
-      const out = []
-
-      arr(live).forEach((x, i) => out.push({
-        id: `xt-live-${x.stream_id}-${i}`, streamId: String(x.stream_id), sessionId: sid, name: x.name,
-        group: liveCats.get(String(x.category_id)) || 'Outros', logo: x.stream_icon || undefined,
-        url: `/api/media/${sid}/live/${x.stream_id}.ts`, kind: 'live', categoryId: String(x.category_id ?? '')
-      }))
-      arr(movies).forEach((x, i) => out.push({
-        id: `xt-movie-${x.stream_id}-${i}`, streamId: String(x.stream_id), sessionId: sid, name: x.name,
-        group: movieCats.get(String(x.category_id)) || 'Outros', logo: x.stream_icon || undefined,
-        url: `/api/media/${sid}/movie/${x.stream_id}.${cleanExt(x.container_extension)}`, kind: 'movie',
-        extension: cleanExt(x.container_extension), rating: str(x.rating)
-      }))
-      arr(series).forEach((x, i) => out.push({
-        id: `xt-series-${x.series_id}-${i}`, streamId: String(x.series_id), sessionId: sid, name: x.name,
-        group: seriesCats.get(String(x.category_id)) || 'Outros', logo: x.cover || undefined,
-        url: '', kind: 'series', plot: str(x.plot), rating: str(x.rating), genre: str(x.genre), year: str(x.releaseDate || x.release_date)
-      }))
-
-      const catalogCounts = {
-        live: arr(live).length,
-        movie: arr(movies).length,
-        series: arr(series).length
-      }
-      const catalogCategories = {
-        live: arr(lc).map(category => category.category_name).filter(Boolean),
-        movie: arr(mc).map(category => category.category_name).filter(Boolean),
-        series: arr(sc).map(category => category.category_name).filter(Boolean)
-      }
+      const catalog = buildXtreamCatalog(sid, live, movies, series, lc, mc, sc)
       if (b.paged === true) {
-        xtreamCatalogs.set(sid, { items: out, createdAt: Date.now() })
+        xtreamCatalogs.set(sid, { items: catalog.items, createdAt: Date.now() })
         while (xtreamCatalogs.size > 3) xtreamCatalogs.delete(xtreamCatalogs.keys().next().value)
       }
 
       return json(req, res, 200, {
-        sessionId: sid, items: b.paged === true ? [] : out, paged: b.paged === true,
-        catalogCounts: b.paged === true ? catalogCounts : undefined,
-        catalogCategories: b.paged === true ? catalogCategories : undefined,
-        liveCount: catalogCounts.live, movieCount: catalogCounts.movie, seriesCount: catalogCounts.series,
+        sessionId: sid, items: b.paged === true ? [] : catalog.items, paged: b.paged === true,
+        catalogCounts: b.paged === true ? catalog.catalogCounts : undefined,
+        catalogCategories: b.paged === true ? catalog.catalogCategories : undefined,
+        liveCount: catalog.catalogCounts.live, movieCount: catalog.catalogCounts.movie, seriesCount: catalog.catalogCounts.series,
+        accountStatus: account.user_info.status || 'desconhecido',
+        expiration: formatExpiration(account.user_info.exp_date),
+        warnings
+      })
+    }
+
+    const refreshMatch = u.pathname.match(/^\/api\/xtream\/session\/([a-f0-9]{48})\/refresh$/)
+    if (req.method === 'POST' && refreshMatch) {
+      const [, sid] = refreshMatch
+      const session = sessions.get(sid)
+      if (!session) return json(req, res, 401, { error: 'Sessão Xtream expirada. Reconecte a lista em Minhas listas.' })
+      const body = await readJsonBody(req)
+      const account = await xtreamApi(session, '')
+      if (!account || !account.user_info || String(account.user_info.auth) !== '1') {
+        return json(req, res, 401, { error: 'A conta Xtream não está mais autenticada. Reconecte a lista em Minhas listas.' })
+      }
+
+      const categoryActions = [
+        ['get_live_categories', 'categorias de canais'],
+        ['get_vod_categories', 'categorias de filmes'],
+        ['get_series_categories', 'categorias de séries']
+      ]
+      const categoryResults = await Promise.all(categoryActions.map(async ([action, label]) => {
+        try { return await xtreamList(session, action, label) } catch (error) {
+          console.warn(`[Xtream] refresh failed ${label}: ${error instanceof Error ? error.message : 'falha desconhecida'}`)
+          return []
+        }
+      }))
+      const catalogActions = [
+        ['get_live_streams', 'canais ao vivo'],
+        ['get_vod_streams', 'filmes'],
+        ['get_series', 'séries']
+      ]
+      const catalogResults = await Promise.all(catalogActions.map(async ([action, label]) => {
+        try { return { items: await xtreamList(session, action, label), warning: '' } } catch (error) {
+          const detail = error instanceof Error ? error.message : 'falha desconhecida'
+          console.warn(`[Xtream] refresh failed ${label}: ${detail}`)
+          return { items: [], warning: `${label}: ${detail}` }
+        }
+      }))
+      const warnings = catalogResults.map(result => result.warning).filter(Boolean)
+      if (warnings.length === catalogActions.length) {
+        throw new ApiError(`Não foi possível atualizar o catálogo Xtream. ${warnings.join(' ')}`, 502)
+      }
+      const [live, movies, series] = catalogResults.map(result => result.items)
+      if (!live.length && !movies.length && !series.length) {
+        throw new ApiError('A conta autenticou, mas o provedor retornou um catálogo vazio.', 422)
+      }
+
+      const catalog = buildXtreamCatalog(
+        sid, live, movies, series,
+        categoryResults[0], categoryResults[1], categoryResults[2]
+      )
+      const paged = body.paged === true
+      if (paged) {
+        xtreamCatalogs.set(sid, { items: catalog.items, createdAt: Date.now() })
+        while (xtreamCatalogs.size > 3) xtreamCatalogs.delete(xtreamCatalogs.keys().next().value)
+      } else {
+        xtreamCatalogs.delete(sid)
+      }
+      saveSessions()
+      return json(req, res, 200, {
+        sessionId: sid,
+        items: paged ? [] : catalog.items,
+        paged,
+        catalogCounts: paged ? catalog.catalogCounts : undefined,
+        catalogCategories: paged ? catalog.catalogCategories : undefined,
+        liveCount: catalog.catalogCounts.live,
+        movieCount: catalog.catalogCounts.movie,
+        seriesCount: catalog.catalogCounts.series,
         accountStatus: account.user_info.status || 'desconhecido',
         expiration: formatExpiration(account.user_info.exp_date),
         warnings

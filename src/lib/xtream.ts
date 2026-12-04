@@ -66,6 +66,29 @@ export async function connectXtream(input: XtreamCredentials, paged = false): Pr
   return data
 }
 
+export async function refreshXtreamSession(sessionId: string, paged = false): Promise<XtreamCatalog> {
+  if (!/^[a-f0-9]{48}$/.test(sessionId)) throw new Error('Sessão Xtream inválida. Reconecte a lista em Minhas listas.')
+  let response: Response
+  let data: XtreamCatalog & { error?: string }
+  try {
+    response = await fetch(apiUrl(`/api/xtream/session/${encodeURIComponent(sessionId)}/refresh`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ paged }),
+      signal: AbortSignal.timeout(XTREAM_CONNECT_TIMEOUT_MS)
+    })
+    data = await response.json()
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error('A atualização Xtream excedeu 2 minutos. Tente novamente quando o provedor estiver disponível.')
+    }
+    if (error instanceof SyntaxError) throw new Error('O backend retornou uma resposta inválida ao atualizar a lista.')
+    throw new Error(BACKEND_DOWN)
+  }
+  if (!response.ok) throw new Error(data.error || `Falha ao atualizar a lista (HTTP ${response.status}).`)
+  return data
+}
+
 export async function fetchXtreamCatalogPage(
   sessionId: string,
   options: { kind: 'all' | 'live' | 'movie' | 'series'; offset: number; limit: number; query?: string; group?: string; ids?: string[]; kids?: boolean }

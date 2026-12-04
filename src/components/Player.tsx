@@ -4,6 +4,13 @@ import type Hls from 'hls.js'
 import type mpegts from 'mpegts.js'
 import { resolveSeekTarget } from '../lib/media-seek'
 import {
+  clearPlaybackProgress,
+  getResumableProgress,
+  readPlaybackProgress,
+  savePlaybackProgress,
+  type PlaybackProgress
+} from '../lib/playback-progress'
+import {
   X, Volume2, VolumeX, Maximize, Minimize, Play, Pause, SkipForward, SkipBack,
   Settings, Cast, Lock, Unlock, Subtitles, Menu,
   ChevronLeft, Loader2, AlertCircle, RotateCcw, Zap,
@@ -56,13 +63,14 @@ interface SubtitleStyle {
 interface PlayerProps {
   item: MediaItem | null
   onClose: () => void
-  onNextEpisode?: () => void
-  nextEpisodeLabel?: string
+  tvMode?: boolean
+  onNextItem?: () => void
+  nextItemLabel?: string
   seriesDetails?: SeriesDetails
   currentEpisode?: SeriesEpisode
   onSelectSeriesEpisode?: (seasonNumber: number, episodeId: string) => void
-  onPreviousEpisode?: () => void
-  previousEpisodeLabel?: string
+  onPreviousItem?: () => void
+  previousItemLabel?: string
 }
 
 const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
@@ -218,54 +226,12 @@ function loadSubtitleTrack(src: string): Promise<Array<{ start: number; end: num
 }
 
 // ============================================================
-// Hook: Persistência de Progresso
-// ============================================================
-
-function usePlaybackProgress(itemId: string | undefined) {
-  const saveProgress = useCallback((currentTime: number, duration: number) => {
-    if (!itemId || !isFinite(currentTime) || !isFinite(duration) || duration <= 0) return
-    const progress = currentTime / duration
-    if (progress > 0.01 && progress < 0.98) {
-      try {
-        localStorage.setItem(`nexa-progress-${itemId}`, JSON.stringify({
-          time: currentTime,
-          duration,
-          timestamp: Date.now()
-        }))
-      } catch {}
-    } else if (progress >= 0.98) {
-      try { localStorage.removeItem(`nexa-progress-${itemId}`) } catch {}
-    }
-  }, [itemId])
-
-  const loadProgress = useCallback((): number | null => {
-    if (!itemId) return null
-    try {
-      const stored = localStorage.getItem(`nexa-progress-${itemId}`)
-      if (stored) {
-        const { time, duration, timestamp } = JSON.parse(stored)
-        if (isFinite(time) && isFinite(duration) && Date.now() - timestamp < 30 * 24 * 60 * 60 * 1000) {
-          return time
-        }
-      }
-    } catch {}
-    return null
-  }, [itemId])
-
-  const clearProgress = useCallback(() => {
-    if (!itemId) return
-    try { localStorage.removeItem(`nexa-progress-${itemId}`) } catch {}
-  }, [itemId])
-
-  return { saveProgress, loadProgress, clearProgress }
-}
-
-// ============================================================
 // Hook: Atalhos de Teclado
 // ============================================================
 
 function useKeyboardShortcuts(
   state: {
+    tvMode: boolean
     playing: boolean
     muted: boolean
     volume: number
@@ -286,6 +252,8 @@ function useKeyboardShortcuts(
     toggleControls: () => void
     nextEpisode: () => void
     prevEpisode: () => void
+    revealControls: () => void
+    seekFromDpad: (direction: -1 | 1) => void
   }
 ) {
   useEffect(() => {
@@ -294,7 +262,39 @@ function useKeyboardShortcuts(
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
       if (e.ctrlKey || e.metaKey || e.altKey) return
 
-      switch (e.key) {
+      const key = ({
+        19: 'ArrowUp',
+        20: 'ArrowDown',
+        21: 'ArrowLeft',
+        22: 'ArrowRight',
+        37: 'ArrowLeft',
+        38: 'ArrowUp',
+        39: 'ArrowRight',
+        40: 'ArrowDown',
+        23: 'DpadCenter',
+        4: 'Escape'
+      } as Record<number, string>)[e.keyCode] || e.key
+
+      if (state.tvMode) {
+        if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight') {
+          actions.revealControls()
+          if (target?.getAttribute('role') === 'slider' && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+            e.preventDefault()
+            actions.seekFromDpad(key === 'ArrowLeft' ? -1 : 1)
+          }
+          return
+        }
+        if (e.keyCode === 23 || key === 'DpadCenter' || key === 'Select' || key === 'OK') {
+          e.preventDefault()
+          actions.revealControls()
+          const focused = document.activeElement as HTMLElement | null
+          if (focused && focused !== document.body && focused.closest('.player-shell')) focused.click()
+          else actions.togglePlay()
+          return
+        }
+      }
+
+      switch (key) {
         case ' ':
         case 'k':
           e.preventDefault()
@@ -603,8 +603,8 @@ function SettingsPanel({
 // ============================================================
 
 export default function Player({
-  item, onClose, onNextEpisode, nextEpisodeLabel,
-  seriesDetails, currentEpisode, onSelectSeriesEpisode, onPreviousEpisode, previousEpisodeLabel
+  item, onClose, tvMode = false, onNextItem, nextItemLabel,
+  seriesDetails, currentEpisode, onSelectSeriesEpisode, onPreviousItem, previousItemLabel
 }: PlayerProps) {
   // Refs
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -644,12 +644,33 @@ export default function Player({
   const [hoverPosition, setHoverPosition] = useState<number | null>(null)
   const [isSeeking, setIsSeeking] = useState(false)
   const [showCastMenu, setShowCastMenu] = useState(false)
+  const [resumeProgress, setResumeProgress] = useState<PlaybackProgress | null>(null)
+  const [progressError, setProgressError] = useState('')
+  const resumeProgressRef = useRef<PlaybackProgress | null>(null)
+  const lastProgressSaveAtRef = useRef(0)
+  const seekPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  // Progress persistence
-  const { saveProgress, loadProgress } = usePlaybackProgress(item?.id)
+  useEffect(() => () => {
+    if (seekPreviewTimerRef.current) clearTimeout(seekPreviewTimerRef.current)
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current)
+  }, [])
 
   // Attempts
   const attempts = useMemo(() => (item ? buildAttempts(item) : []), [item])
+
+  const saveProgress = useCallback((time: number, total: number, force = false) => {
+    if (!item || item.kind === 'live' || resumeProgressRef.current || !Number.isFinite(time) || !Number.isFinite(total) || total <= 0 ||
+      (!force && Date.now() - lastProgressSaveAtRef.current < 5000)) return
+    try {
+      savePlaybackProgress(item.id, time, total)
+      lastProgressSaveAtRef.current = Date.now()
+      setProgressError('')
+    } catch (error) {
+      console.error('Não foi possível salvar o progresso da reprodução:', error)
+      setProgressError(error instanceof Error ? error.message : 'Não foi possível salvar o progresso.')
+    }
+  }, [item?.id, item?.kind])
 
   // Reset on new item
   useEffect(() => {
@@ -668,7 +689,32 @@ export default function Player({
     setSelectedAudio(null)
     setPlaybackRate(1)
     setQuality('auto')
-  }, [attempts])
+    setProgressError('')
+    lastProgressSaveAtRef.current = 0
+    let resumable: PlaybackProgress | null = null
+    if (item && item.kind !== 'live') {
+      try {
+        resumable = getResumableProgress(readPlaybackProgress(item.id))
+      } catch (error) {
+        console.error('Não foi possível carregar o progresso da reprodução:', error)
+        setProgressError(error instanceof Error ? error.message : 'Não foi possível carregar o progresso.')
+      }
+    }
+    resumeProgressRef.current = resumable
+    setResumeProgress(resumable)
+  }, [attempts, item?.id, item?.kind])
+
+  useEffect(() => {
+    const saveCurrentProgress = () => {
+      const video = videoRef.current
+      if (video) saveProgress(video.currentTime, video.duration, true)
+    }
+    window.addEventListener('pagehide', saveCurrentProgress)
+    return () => {
+      saveCurrentProgress()
+      window.removeEventListener('pagehide', saveCurrentProgress)
+    }
+  }, [saveProgress])
 
   // Controls callbacks
   const togglePlay = useCallback(() => {
@@ -690,6 +736,48 @@ export default function Player({
       setPlaying(false)
     }
   }, [autoplayBlocked, error])
+
+  const startWithProgressChoice = useCallback((resume: boolean) => {
+    const video = videoRef.current
+    if (!video || !item) return
+    const saved = resumeProgressRef.current
+    if (resume && saved) {
+      try {
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          video.currentTime = Math.min(saved.time, Math.max(0, video.duration - 1))
+        } else {
+          throw new Error('A duração do vídeo ainda não está disponível.')
+        }
+      } catch (error) {
+        console.error('Não foi possível retomar do ponto salvo:', error)
+        setProgressError('Não foi possível posicionar o vídeo no ponto salvo.')
+        return
+      }
+    } else {
+      try {
+        clearPlaybackProgress(item.id)
+        setProgressError('')
+      } catch (error) {
+        console.error('Não foi possível limpar o progresso anterior:', error)
+        setProgressError(error instanceof Error ? error.message : 'Não foi possível limpar o progresso anterior.')
+      }
+      try {
+        video.currentTime = 0
+      } catch (error) {
+        console.warn('O navegador ainda não permite reiniciar o vídeo:', error)
+      }
+    }
+
+    resumeProgressRef.current = null
+    setResumeProgress(null)
+    setShowControls(true)
+    video.play()
+      .then(() => { setPlaying(true); setError(null) })
+      .catch(error => {
+        console.error('Não foi possível iniciar o vídeo:', error)
+        setError('Não foi possível iniciar a reprodução. Pressione Play para tentar novamente.')
+      })
+  }, [item])
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current
@@ -770,17 +858,37 @@ export default function Player({
     toggleFullscreen,
     togglePiP,
     toggleControls: () => setShowControls(c => !c),
-    nextEpisode: onNextEpisode || (() => {}),
-    prevEpisode: onPreviousEpisode || (() => {})
-  }), [togglePlay, toggleMute, setVolume, seek, toggleFullscreen, togglePiP, onNextEpisode, onPreviousEpisode])
+    nextEpisode: onNextItem || (() => {}),
+    prevEpisode: onPreviousItem || (() => {}),
+    revealControls: () => {
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current)
+      setShowControls(true)
+      if (playing && !locked && !showSettings && !error) {
+        hideTimerRef.current = setTimeout(() => setShowControls(false), 4000)
+      }
+    },
+    seekFromDpad: (direction: -1 | 1) => {
+      const video = videoRef.current
+      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return
+      const step = tvMode ? 15 : 10
+      const target = Math.max(0, Math.min(video.duration, video.currentTime + direction * step))
+      seekTo(target)
+      setHoverTime(target)
+      setHoverPosition(target / video.duration)
+      if (seekPreviewTimerRef.current) clearTimeout(seekPreviewTimerRef.current)
+      seekPreviewTimerRef.current = setTimeout(() => {
+        setHoverTime(null)
+        setHoverPosition(null)
+      }, 1800)
+    }
+  }), [togglePlay, toggleMute, setVolume, seek, seekTo, toggleFullscreen, togglePiP, onNextItem, onPreviousItem, playing, locked, showSettings, error, tvMode])
 
-  useKeyboardShortcuts({ playing, muted, volume, playbackRate, isFullscreen, showControls, currentTime, duration }, actions)
+  useKeyboardShortcuts({ tvMode, playing, muted, volume, playbackRate, isFullscreen, showControls, currentTime, duration }, actions)
 
   // Auto-hide controls
-  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const scheduleHide = useCallback(() => {
     if (locked || showSettings || error || !playing) return
-    hideTimerRef.current = setTimeout(() => setShowControls(false), 3000)
+    hideTimerRef.current = setTimeout(() => setShowControls(false), 4000)
   }, [locked, showSettings, error, playing])
 
   const showControlsHandler = useCallback(() => {
@@ -799,12 +907,17 @@ export default function Player({
     return () => { if (hideTimerRef.current) clearTimeout(hideTimerRef.current) }
   }, [showControls, scheduleHide])
 
+  useEffect(() => {
+    if (!tvMode || !resumeProgress) return
+    playerShellRef.current?.querySelector<HTMLButtonElement>('.resume-prompt button')?.focus()
+  }, [tvMode, resumeProgress])
+
   // Fullscreen handling
   useEffect(() => {
     const onFullscreenChange = () => {
       const fs = document.fullscreenElement || (document as any).webkitFullscreenElement
       const shell = playerShellRef.current
-      const isFs = fs === shell
+      const isFs = fs === shell || (tvMode && fs === document.documentElement)
       setIsFullscreen(isFs)
       if (!isFs) setShowControls(true)
     }
@@ -814,7 +927,7 @@ export default function Player({
       document.removeEventListener('fullscreenchange', onFullscreenChange)
       document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
     }
-  }, [])
+  }, [tvMode])
 
   // PiP handling
   useEffect(() => {
@@ -866,7 +979,6 @@ export default function Player({
     },
     controls: false,
     onPlay: () => setPlaying(true),
-    onPause: () => setPlaying(false),
     onTimeUpdate: () => {
       const v = videoRef.current
       if (v && !isSeeking) {
@@ -878,12 +990,46 @@ export default function Player({
       const v = videoRef.current
       if (v) {
         setDuration(v.duration)
-        const saved = loadProgress()
-        if (saved && saved < v.duration - 30) {
-          v.currentTime = saved
-          setCurrentTime(saved)
+        if (!resumeProgressRef.current) setCurrentTime(v.currentTime)
+        const nativeAudioTracks = (v as any).audioTracks
+        if (nativeAudioTracks?.length) {
+          const tracks: AudioTrack[] = Array.from({ length: nativeAudioTracks.length }, (_, index) => {
+            const track = nativeAudioTracks[index]
+            return {
+              id: `native-audio-${index}`,
+              label: track.label || track.language || `Áudio ${index + 1}`,
+              language: track.language || 'und',
+              default: track.enabled
+            }
+          })
+          setAudioTracks(tracks)
+          setSelectedAudio(tracks.find(track => track.default) || tracks[0] || null)
+        }
+        if (v.textTracks.length) {
+          const tracks: SubtitleTrack[] = Array.from(v.textTracks).flatMap((track, index) =>
+            track.kind === 'subtitles' || track.kind === 'captions'
+              ? [{
+                id: `native-sub-${index}`,
+                label: track.label || track.language || `Legenda ${index + 1}`,
+                language: track.language || 'und',
+                src: '',
+                kind: track.kind,
+                default: track.mode === 'showing'
+              }]
+              : [])
+          setSubtitleTracks(tracks)
+          setSelectedSubtitle(tracks.find(track => track.default) || null)
         }
       }
+    },
+    onPause: () => {
+      setPlaying(false)
+      const v = videoRef.current
+      if (v) saveProgress(v.currentTime, v.duration, true)
+    },
+    onEnded: () => {
+      const v = videoRef.current
+      if (v) saveProgress(v.currentTime, v.duration, true)
     },
     onDurationChange: () => {
       const v = videoRef.current
@@ -904,7 +1050,7 @@ export default function Player({
       const v = videoRef.current
       if (v) setPlaybackRate(v.playbackRate)
     }
-  }), [isSeeking, loadProgress, saveProgress])
+  }), [isSeeking, saveProgress])
 
   // Load video source
   useEffect(() => {
@@ -975,6 +1121,14 @@ export default function Player({
               })).sort((a, b) => a.height - b.height)
               setQualities(qOpts)
               if (quality === 'auto' && qOpts.length && hls) hls.currentLevel = -1
+              const audioOptions: AudioTrack[] = hls?.audioTracks.map((track: any, idx: number) => ({
+                id: `hls-audio-${idx}`,
+                label: track.name || track.lang || `Áudio ${idx + 1}`,
+                language: track.lang || 'und',
+                default: track.default
+              })) || []
+              setAudioTracks(audioOptions)
+              setSelectedAudio(audioOptions.find(track => track.default) || audioOptions[0] || null)
             })
 
             hls.on(HlsEngine.Events.LEVEL_SWITCHED, (_, data) => {
@@ -1001,7 +1155,36 @@ export default function Player({
               }))
               setSubtitleTracks(tracks)
               const def = tracks.find(t => t.default)
-              if (def) setSelectedSubtitle(def)
+              if (def) {
+                setSelectedSubtitle(def)
+                hls.subtitleTrack = Number(def.id.replace('hls-sub-', ''))
+                hls.subtitleDisplay = true
+              }
+            })
+
+            hls.on(HlsEngine.Events.AUDIO_TRACKS_UPDATED, () => {
+              if (!hls) return
+              const tracks: AudioTrack[] = hls.audioTracks.map((track: any, idx: number) => ({
+                id: `hls-audio-${idx}`,
+                label: track.name || track.lang || `Áudio ${idx + 1}`,
+                language: track.lang || 'und',
+                default: track.default
+              }))
+              setAudioTracks(tracks)
+              setSelectedAudio(current => current && tracks.some(track => track.id === current.id)
+                ? current
+                : tracks.find(track => track.default) || tracks[0] || null)
+            })
+
+            hls.on(HlsEngine.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
+              const track = hls?.audioTracks[data.id]
+              if (!track) return
+              setSelectedAudio({
+                id: `hls-audio-${data.id}`,
+                label: track.name || track.lang || `Áudio ${data.id + 1}`,
+                language: track.lang || 'und',
+                default: track.default
+              })
             })
           } else {
             video.src = attempt.url
@@ -1030,6 +1213,11 @@ export default function Player({
       video.playbackRate = playbackRate
       video.volume = volume
       video.muted = muted
+
+      if (resumeProgressRef.current) {
+        setLoading(false)
+        return
+      }
 
       video.play()
         .then(() => { if (!cancelled) setPlaying(true) })
@@ -1110,15 +1298,36 @@ export default function Player({
     setSubtitleStyle(prev => ({ ...prev, ...style }))
   }, [])
 
+  const handleSubtitleChange = useCallback((track: SubtitleTrack | null) => {
+    setSelectedSubtitle(track)
+    const video = videoRef.current
+    const hls = video ? (video as any).hlsInstance : null
+    if (hls) {
+      hls.subtitleTrack = track?.id.startsWith('hls-sub-')
+        ? Number(track.id.replace('hls-sub-', ''))
+        : -1
+      hls.subtitleDisplay = Boolean(track?.id.startsWith('hls-sub-'))
+    } else if (video) {
+      Array.from(video.textTracks).forEach((textTrack, index) => {
+        textTrack.mode = track?.id === `native-sub-${index}` ? 'showing' : 'disabled'
+      })
+    }
+    setShowSettings(false)
+  }, [])
+
   // Audio track change
   const handleAudioChange = useCallback((track: AudioTrack | null) => {
     setSelectedAudio(track)
-    const video = videoRef.current as any
-    if (video && video.audioTracks) {
-      for (let i = 0; i < video.audioTracks.length; i++) {
-        video.audioTracks[i].enabled = track
-          ? video.audioTracks[i].label === track.label || video.audioTracks[i].language === track.language
-          : video.audioTracks[i].enabled
+    const video = videoRef.current
+    const hls = video ? (video as any).hlsInstance : null
+    if (hls && track?.id.startsWith('hls-audio-')) {
+      hls.audioTrack = Number(track.id.replace('hls-audio-', ''))
+    } else {
+      const nativeTracks = (video as any)?.audioTracks
+      if (nativeTracks) {
+        for (let index = 0; index < nativeTracks.length; index++) {
+          nativeTracks[index].enabled = track?.id === `native-audio-${index}`
+        }
       }
     }
     setShowSettings(false)
@@ -1220,10 +1429,10 @@ export default function Player({
     : 0
 
   return (
-    <div className="player-overlay" role="dialog" aria-modal="true" onMouseMove={showControlsHandler} onTouchStart={showControlsHandler}>
+    <div className={`player-overlay${tvMode ? ' player-overlay--tv' : ''}`} role="dialog" aria-modal="true" onMouseMove={showControlsHandler} onTouchStart={showControlsHandler}>
       <div
         ref={playerShellRef}
-        className={`player-shell ${isFullscreen ? 'fullscreen' : ''} ${isPiP ? 'pip' : ''}`}
+        className={`player-shell${tvMode ? ' player-shell--tv' : ''} ${isFullscreen ? 'fullscreen' : ''} ${isPiP ? 'pip' : ''}`}
         onMouseEnter={showControlsHandler}
         onMouseLeave={hideControlsHandler}
         onTouchStart={showControlsHandler}
@@ -1273,13 +1482,13 @@ export default function Player({
             )}
 
             <div className="episode-nav">
-              {onPreviousEpisode && previousEpisodeLabel && (
-                <button className="icon-btn glass-btn" onClick={onPreviousEpisode} aria-label="Episódio anterior" title={previousEpisodeLabel}>
+              {onPreviousItem && previousItemLabel && (
+                <button className="icon-btn glass-btn" onClick={onPreviousItem} aria-label={isLive ? 'Canal anterior' : 'Episódio anterior'} title={previousItemLabel}>
                   <SkipBack size={18} />
                 </button>
               )}
-              {onNextEpisode && nextEpisodeLabel && (
-                <button className="icon-btn glass-btn" onClick={onNextEpisode} aria-label="Próximo episódio" title={nextEpisodeLabel}>
+              {onNextItem && nextItemLabel && (
+                <button className="icon-btn glass-btn" onClick={onNextItem} aria-label={isLive ? 'Próximo canal' : 'Próximo episódio'} title={nextItemLabel}>
                   <SkipForward size={18} />
                 </button>
               )}
@@ -1331,6 +1540,25 @@ export default function Player({
             </div>
           )}
 
+          {resumeProgress && (
+            <div className="resume-prompt glass-panel" role="dialog" aria-modal="true" aria-label="Retomar reprodução">
+              <h2>Continuar assistindo?</h2>
+              <p>Você parou em {formatTime(resumeProgress.time)}.</p>
+              <div className="resume-prompt-actions">
+                <button className="primary-btn" onClick={() => startWithProgressChoice(true)}>
+                  <Play size={17} fill="currentColor" /> Continuar de onde parou ({formatTime(resumeProgress.time)})
+                </button>
+                <button className="secondary-btn" onClick={() => startWithProgressChoice(false)}>
+                  Assistir do início
+                </button>
+              </div>
+            </div>
+          )}
+
+          {progressError && (
+            <div className="playback-storage-warning" role="status">{progressError}</div>
+          )}
+
           {/* Subtitles Renderer */}
           {selectedSubtitle && subtitleCuesRef.current.length > 0 && (
             <SubtitleRenderer
@@ -1346,16 +1574,16 @@ export default function Player({
           {/* Center Controls (Large) */}
           {showControls && !locked && (
             <div className="center-controls glass-capsule" role="group" aria-label="Controles principais">
-              <button className="center-btn glass-btn-large" onClick={() => seek(-10)} aria-label="Retroceder 10 segundos">
+              <button className="center-btn glass-btn-large" onClick={() => seek(tvMode ? -15 : -10)} aria-label={`Retroceder ${tvMode ? 15 : 10} segundos`}>
                 <Rewind size={32} />
-                <span className="center-btn-label">-10s</span>
+                <span className="center-btn-label">{tvMode ? '-15s' : '-10s'}</span>
               </button>
               <button className="center-btn glass-btn-large main-play-btn" onClick={togglePlay} aria-label={playing ? 'Pausar' : 'Reproduzir'}>
                 {playing ? <Pause size={48} /> : <Play size={48} />}
               </button>
-              <button className="center-btn glass-btn-large" onClick={() => seek(10)} aria-label="Avançar 10 segundos">
+              <button className="center-btn glass-btn-large" onClick={() => seek(tvMode ? 15 : 10)} aria-label={`Avançar ${tvMode ? 15 : 10} segundos`}>
                 <FastForward size={32} />
-                <span className="center-btn-label">+10s</span>
+                <span className="center-btn-label">{tvMode ? '+15s' : '+10s'}</span>
               </button>
             </div>
           )}
@@ -1366,10 +1594,10 @@ export default function Player({
               <button className="icon-btn glass-btn" onClick={togglePlay} aria-label={playing ? 'Pausar' : 'Reproduzir'}>
                 {playing ? <Pause size={22} /> : <Play size={22} />}
               </button>
-              <button className="icon-btn glass-btn" onClick={() => seek(-10)} aria-label="Retroceder 10s">
+              <button className="icon-btn glass-btn" onClick={() => seek(tvMode ? -15 : -10)} aria-label={`Retroceder ${tvMode ? 15 : 10}s`}>
                 <SkipBack size={22} />
               </button>
-              <button className="icon-btn glass-btn" onClick={() => seek(10)} aria-label="Avançar 10s">
+              <button className="icon-btn glass-btn" onClick={() => seek(tvMode ? 15 : 10)} aria-label={`Avançar ${tvMode ? 15 : 10}s`}>
                 <SkipForward size={22} />
               </button>
             </div>
@@ -1506,13 +1734,13 @@ export default function Player({
               <button className="capsule-btn glass-btn" onClick={togglePiP} aria-label={isPiP ? 'Sair PiP' : 'Picture-in-Picture'} title={isPiP ? 'Sair PiP' : 'Picture-in-Picture'}>
                 {isPiP ? <Minimize2 size={20} /> : <Layers size={20} />}
               </button>
-              {onPreviousEpisode && (
-                <button className="capsule-btn glass-btn" onClick={onPreviousEpisode} aria-label="Episódio anterior" title="Episódio anterior">
+              {onPreviousItem && (
+                <button className="capsule-btn glass-btn" onClick={onPreviousItem} aria-label={isLive ? 'Canal anterior' : 'Episódio anterior'} title={isLive ? 'Canal anterior' : 'Episódio anterior'}>
                   <SkipBack size={20} />
                 </button>
               )}
-              {onNextEpisode && (
-                <button className="capsule-btn glass-btn" onClick={onNextEpisode} aria-label="Próximo episódio" title="Próximo episódio">
+              {onNextItem && (
+                <button className="capsule-btn glass-btn" onClick={onNextItem} aria-label={isLive ? 'Próximo canal' : 'Próximo episódio'} title={isLive ? 'Próximo canal' : 'Próximo episódio'}>
                   <SkipForward size={20} />
                 </button>
               )}
@@ -1544,7 +1772,7 @@ export default function Player({
           onPlaybackRateChange={setPlaybackRate}
           subtitleTracks={subtitleTracks}
           selectedSubtitle={selectedSubtitle}
-          onSubtitleChange={setSelectedSubtitle}
+          onSubtitleChange={handleSubtitleChange}
           subtitleStyle={subtitleStyle}
           onSubtitleStyleChange={handleSubtitleStyleChange}
           audioTracks={audioTracks}

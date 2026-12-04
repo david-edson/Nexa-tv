@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
   Calendar,
@@ -14,6 +14,7 @@ import {
   AlertCircle
 } from 'lucide-react'
 import { fetchSeriesDetails } from '../lib/xtream'
+import { getPlaybackStatus, PLAYBACK_PROGRESS_EVENT, readPlaybackProgress } from '../lib/playback-progress'
 import type { MediaItem, SeriesDetails, SeriesEpisode } from '../types'
 
 type Props = {
@@ -41,6 +42,7 @@ export default function SeriesModal({
   const [loading, setLoading] = useState<boolean>(!series.embeddedSeries)
   const [error, setError] = useState<string>('')
   const [reloadKey, setReloadKey] = useState<number>(0)
+  const [progressRevision, setProgressRevision] = useState(0)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -114,6 +116,24 @@ export default function SeriesModal({
   const director = details?.director || series.director
 
   const episodes = details?.episodesBySeason[String(selectedSeason)] || []
+  const episodeStatuses = useMemo(() => new Map(episodes.map(episode => {
+    try {
+      return [episode.id, getPlaybackStatus(readPlaybackProgress(`xt-ep-${episode.id}`))] as const
+    } catch (error) {
+      console.error(`Não foi possível carregar o progresso do episódio ${episode.id}:`, error)
+      return [episode.id, 'unwatched'] as const
+    }
+  })), [episodes, progressRevision])
+
+  useEffect(() => {
+    const updateProgress = () => setProgressRevision(revision => revision + 1)
+    window.addEventListener(PLAYBACK_PROGRESS_EVENT, updateProgress)
+    window.addEventListener('storage', updateProgress)
+    return () => {
+      window.removeEventListener(PLAYBACK_PROGRESS_EVENT, updateProgress)
+      window.removeEventListener('storage', updateProgress)
+    }
+  }, [])
 
   function handleChangeSeason(seasonNumber: number) {
     setSelectedSeason(seasonNumber)
@@ -347,6 +367,20 @@ export default function SeriesModal({
 
                 <div className="episode-body">
                   <div className="episode-header">
+                    <span
+                      className={`episode-progress-dot episode-progress-dot--${episodeStatuses.get(ep.id) || 'unwatched'}`}
+                      role="img"
+                      aria-label={episodeStatuses.get(ep.id) === 'completed'
+                        ? 'Episódio concluído'
+                        : episodeStatuses.get(ep.id) === 'in-progress'
+                          ? 'Episódio em andamento'
+                          : 'Episódio não assistido'}
+                      title={episodeStatuses.get(ep.id) === 'completed'
+                        ? 'Concluído'
+                        : episodeStatuses.get(ep.id) === 'in-progress'
+                          ? 'Em andamento'
+                          : 'Não assistido'}
+                    />
                     <strong>
                       Capítulo {ep.episodeNum} — {ep.title}
                     </strong>

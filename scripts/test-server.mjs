@@ -171,6 +171,20 @@ test('connect paginado: retorna só metadados e serve páginas filtradas', async
   assert.equal(filteredPage.hasMore, false)
 })
 
+test('refresh de sessão Xtream reautentica e atualiza o catálogo paginado', async () => {
+  const response = await post(`/api/xtream/session/${sid}/refresh`, { paged: true })
+  const body = await response.json()
+  assert.equal(response.status, 200)
+  assert.equal(body.sessionId, sid)
+  assert.equal(body.paged, true)
+  assert.deepEqual(body.catalogCounts, { live: 2, movie: 1, series: 1 })
+  const refreshed = await fetch(`${A}/api/xtream/catalog/${sid}?kind=live&offset=0&limit=1`)
+  const page = await refreshed.json()
+  assert.equal(refreshed.status, 200)
+  assert.equal(page.items[0].name, 'Canal Um')
+  assert.equal(page.total, 2)
+})
+
 test('connect: preserva caminho base do servidor Xtream', async () => {
   const r = await post('/api/xtream/connect', { server: `${P}/painel`, username: 'u', password: 'p' })
   const body = await r.json()
