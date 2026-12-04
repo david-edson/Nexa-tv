@@ -8,8 +8,9 @@
     "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:server\" \"npm:vite\"",
     "build": "npm run build:web",
     "build:app": "tsc -b && vite build",
-    "build:legacy-web": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com vite build --config vite.legacy.config.ts --mode legacy",
-    "build:web": "npm run build:app && npm run build:legacy-web",
+    "build:legacy-web": "node scripts/build-lite-web.mjs tv-legacy",
+    "build:lite-web": "node scripts/build-lite-web.mjs tv-lite",
+    "build:web": "npm run build:app && node scripts/build-lite-web.mjs",
     "build:android": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com npm run build:app",
     "build:ios": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com npm run build:app",
     "android:sync": "npm run build:android && cap sync android",
@@ -21,10 +22,11 @@
     "server": "node server/index.mjs",
     "vite": "vite --host 127.0.0.1",
     "typecheck": "tsc -b",
-    "test": "npm run test:m3u && npm run test:profiles && npm run test:server",
+    "test": "npm run test:m3u && npm run test:profiles && npm run test:seek && npm run test:server",
     "test:server": "node --test scripts/test-server.mjs",
     "test:m3u": "node --test scripts/test-m3u.mjs",
-    "test:profiles": "node --test scripts/test-profiles.mjs"
+    "test:profiles": "node --test scripts/test-profiles.mjs",
+    "test:seek": "node --test scripts/test-seek.mjs"
   },
   "build": {
     "appId": "com.nexatv.desktop",

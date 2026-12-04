@@ -316,6 +316,7 @@ export default function App({ legacy = false }: AppProps) {
     setMessage(`${items.length} itens importados com sucesso.`)
     setSelectedSeries(null)
     setPage('live')
+    window.scrollTo(0, 0)
   }
 
   async function importFile(file?: File) {

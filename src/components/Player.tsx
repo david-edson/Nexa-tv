@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TouchEvent, CSSProperties, RefObject, MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent } from 'react'
-import Hls from 'hls.js'
-import mpegts from 'mpegts.js'
+import type Hls from 'hls.js'
+import type mpegts from 'mpegts.js'
+import { resolveSeekTarget } from '../lib/media-seek'
 import {
   X, Volume2, VolumeX, Maximize, Minimize, Play, Pause, SkipForward, SkipBack,
   Settings, Cast, Lock, Unlock, Subtitles, Menu,
@@ -609,6 +610,8 @@ export default function Player({
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const playerShellRef = useRef<HTMLDivElement>(null)
   const progressBarRef = useRef<HTMLDivElement>(null)
+  const hoverTimeRef = useRef<number | null>(null)
+  const ignoreProgressClickUntilRef = useRef(0)
   const settingsButtonRef = useRef<HTMLButtonElement>(null)
   const subtitleCuesRef = useRef<Array<{ start: number; end: number; text: string }>>([])
 
@@ -698,12 +701,22 @@ export default function Player({
     if (video) { video.volume = v; setVolumeState(v); if (v > 0 && video.muted) video.muted = false }
   }, [])
 
-  const seek = useCallback((seconds: number) => {
+  const seekTo = useCallback((requestedTime: number) => {
     const v = videoRef.current
-    if (v && isFinite(v.duration)) {
-      v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + seconds))
+    if (!v) return
+    const target = resolveSeekTarget(v.duration, v.seekable, requestedTime)
+    if (target === null) return
+    try {
+      v.currentTime = target
+    } catch (error) {
+      console.warn('Não foi possível avançar ou retroceder o vídeo:', error)
     }
   }, [])
+
+  const seek = useCallback((seconds: number) => {
+    const v = videoRef.current
+    if (v) seekTo(v.currentTime + seconds)
+  }, [seekTo])
 
   const toggleFullscreen = useCallback(async () => {
     const video = videoRef.current
@@ -930,74 +943,90 @@ export default function Player({
     }
     video.addEventListener('error', onVideoError)
 
-    try {
-      if (attempt.engine === 'hls' && Hls.isSupported()) {
-        let recovered = false
-        hls = new Hls({
-          enableWorker: true,
-          lowLatencyMode: isLive,
-          capLevelToPlayerSize: true,
-          maxBufferLength: 30,
-          maxMaxBufferLength: 60,
-          maxBufferSize: 60 * 1000 * 1000,
-          backBufferLength: 30
-        })
-        ;(video as any).hlsInstance = hls
-        hls.loadSource(attempt.url)
-        hls.attachMedia(video)
+    const loadSource = async () => {
+      if (attempt.engine === 'hls') {
+        const supportsNativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== ''
+        if (supportsNativeHls) {
+          video.src = attempt.url
+        } else {
+          const HlsEngine = (await import('hls.js')).default
+          if (cancelled) return
+          if (HlsEngine.isSupported()) {
+            let recovered = false
+            hls = new HlsEngine({
+              enableWorker: true,
+              lowLatencyMode: isLive,
+              capLevelToPlayerSize: true,
+              maxBufferLength: 30,
+              maxMaxBufferLength: 60,
+              maxBufferSize: 60 * 1000 * 1000,
+              backBufferLength: 30
+            })
+            ;(video as any).hlsInstance = hls
+            hls.loadSource(attempt.url)
+            hls.attachMedia(video)
 
-        hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-          const levels = data.levels || []
-          const qOpts: QualityOption[] = levels.map((l: any, idx: number) => ({
-            label: QUALITY_LABELS[l.height] || `${l.height}p`,
-            height: l.height,
-            level: idx
-          })).sort((a, b) => a.height - b.height)
-          setQualities(qOpts)
-          if (quality === 'auto' && qOpts.length && hls) {
-            hls.currentLevel = -1
+            hls.on(HlsEngine.Events.MANIFEST_PARSED, (_, data) => {
+              const levels = data.levels || []
+              const qOpts: QualityOption[] = levels.map((l: any, idx: number) => ({
+                label: QUALITY_LABELS[l.height] || `${l.height}p`,
+                height: l.height,
+                level: idx
+              })).sort((a, b) => a.height - b.height)
+              setQualities(qOpts)
+              if (quality === 'auto' && qOpts.length && hls) hls.currentLevel = -1
+            })
+
+            hls.on(HlsEngine.Events.LEVEL_SWITCHED, (_, data) => {
+              if (!hls) return
+              const level = hls.levels[data.level]
+              if (level) setQuality({ label: QUALITY_LABELS[level.height] || `${level.height}p`, height: level.height, level: data.level })
+            })
+
+            hls.on(HlsEngine.Events.ERROR, (_event, data) => {
+              if (!data.fatal) return
+              if (data.type === HlsEngine.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls?.recoverMediaError(); return }
+              fail('Não foi possível reproduzir este conteúdo. O provedor pode estar offline ou exigindo conexão exclusiva.')
+            })
+
+            hls.on(HlsEngine.Events.SUBTITLE_TRACKS_UPDATED, () => {
+              if (!hls) return
+              const tracks = hls.subtitleTracks.map((t: any, idx: number) => ({
+                id: `hls-sub-${idx}`,
+                label: t.name || `Legenda ${idx + 1}`,
+                language: t.lang || 'und',
+                src: '',
+                kind: 'subtitles' as const,
+                default: t.default
+              }))
+              setSubtitleTracks(tracks)
+              const def = tracks.find(t => t.default)
+              if (def) setSelectedSubtitle(def)
+            })
+          } else {
+            video.src = attempt.url
           }
-        })
-
-        hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
-          if (!hls) return
-          const level = hls.levels[data.level]
-          if (level) setQuality({ label: QUALITY_LABELS[level.height] || `${level.height}p`, height: level.height, level: data.level })
-        })
-
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; hls?.recoverMediaError(); return }
-          fail('Não foi possível reproduzir este conteúdo. O provedor pode estar offline ou exigindo conexão exclusiva.')
-        })
-
-        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
-          if (!hls) return
-          const tracks = hls.subtitleTracks.map((t: any, idx: number) => ({
-            id: `hls-sub-${idx}`,
-            label: t.name || `Legenda ${idx + 1}`,
-            language: t.lang || 'und',
-            src: '',
-            kind: 'subtitles' as const,
-            default: t.default
-          }))
-          setSubtitleTracks(tracks)
-          const def = tracks.find(t => t.default)
-          if (def) setSelectedSubtitle(def)
-        })
-      } else if (attempt.engine === 'mpegts' && mpegts.isSupported()) {
-        transport = mpegts.createPlayer({
-          type: /\.flv(\?|$)/i.test(unwrapProxy(attempt.url)) ? 'flv' : 'mpegts',
-          url: attempt.url,
-          isLive
-        })
-        transport.attachMediaElement(video)
-        transport.on(mpegts.Events.ERROR, () => fail('Falha ao carregar o canal ao vivo. Verifique se o canal está online no provedor.'))
-        transport.load()
+        }
+      } else if (attempt.engine === 'mpegts') {
+        const mpegtsEngine = (await import('mpegts.js')).default
+        if (cancelled) return
+        if (mpegtsEngine.isSupported()) {
+          transport = mpegtsEngine.createPlayer({
+            type: /\.flv(\?|$)/i.test(unwrapProxy(attempt.url)) ? 'flv' : 'mpegts',
+            url: attempt.url,
+            isLive
+          })
+          transport.attachMediaElement(video)
+          transport.on(mpegtsEngine.Events.ERROR, () => fail('Falha ao carregar o canal ao vivo. Verifique se o canal está online no provedor.'))
+          transport.load()
+        } else {
+          video.src = attempt.url
+        }
       } else {
         video.src = attempt.url
       }
 
+      if (cancelled) return
       video.playbackRate = playbackRate
       video.volume = volume
       video.muted = muted
@@ -1016,9 +1045,13 @@ export default function Player({
           }
           fail('A reprodução não iniciou. Clique em Play para tentar novamente.')
         })
-    } catch {
-      if (!cancelled) { setError('Formato de mídia não suportado neste navegador.'); setLoading(false) }
     }
+
+    void loadSource().catch(error => {
+      if (cancelled) return
+      console.error('Não foi possível carregar o mecanismo de reprodução:', error)
+      fail('Não foi possível preparar este formato de vídeo.')
+    })
 
     return () => {
       cancelled = true
@@ -1092,30 +1125,38 @@ export default function Player({
   }, [])
 
   // Seek handlers
-  const handleProgressClick = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+  const getSeekTimeAtClientX = useCallback((clientX: number) => {
     const v = videoRef.current
     const bar = progressBarRef.current
-    if (!v || !bar || !isFinite(v.duration)) return
+    if (!v || !bar || !Number.isFinite(v.duration) || v.duration <= 0) return null
     const rect = bar.getBoundingClientRect()
-    const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
-    v.currentTime = pos * v.duration
+    if (rect.width <= 0) return null
+    const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    return pos * v.duration
   }, [])
 
+  const handleProgressClick = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    if (Date.now() < ignoreProgressClickUntilRef.current) return
+    const target = getSeekTimeAtClientX(e.clientX)
+    if (target !== null) seekTo(target)
+  }, [getSeekTimeAtClientX, seekTo])
+
   const updateHoverFromClientX = useCallback((clientX: number) => {
+    const target = getSeekTimeAtClientX(clientX)
     const v = videoRef.current
-    const bar = progressBarRef.current
-    if (!v || !bar || !isFinite(v.duration)) return
-    const rect = bar.getBoundingClientRect()
-    const pos = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+    if (target === null || !v || !Number.isFinite(v.duration) || v.duration <= 0) return
+    const pos = target / v.duration
+    hoverTimeRef.current = target
     setHoverPosition(pos)
-    setHoverTime(pos * v.duration)
-  }, [])
+    setHoverTime(target)
+  }, [getSeekTimeAtClientX])
 
   const handleProgressMouseMove = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
     updateHoverFromClientX(e.clientX)
   }, [updateHoverFromClientX])
 
   const handleProgressMouseLeave = useCallback(() => {
+    hoverTimeRef.current = null
     setHoverPosition(null)
     setHoverTime(null)
   }, [])
@@ -1129,17 +1170,31 @@ export default function Player({
     if (e.touches[0]) updateHoverFromClientX(e.touches[0].clientX)
   }, [updateHoverFromClientX])
 
-  const handleTouchEnd = useCallback(() => {
-    const v = videoRef.current
-    if (v && hoverTime !== null) v.currentTime = hoverTime
+  const handleTouchEnd = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
+    const touch = e.changedTouches[0]
+    const target = touch ? getSeekTimeAtClientX(touch.clientX) : hoverTimeRef.current
+    if (target !== null) seekTo(target)
+    ignoreProgressClickUntilRef.current = Date.now() + 500
+    hoverTimeRef.current = null
     setIsSeeking(false)
     setHoverPosition(null)
     setHoverTime(null)
-  }, [hoverTime])
+  }, [getSeekTimeAtClientX, seekTo])
+
+  const handleTouchCancel = useCallback(() => {
+    hoverTimeRef.current = null
+    setIsSeeking(false)
+    setHoverPosition(null)
+    setHoverTime(null)
+  }, [])
 
   // Double tap for fullscreen on mobile
   const lastTapRef = useRef<number>(0)
   const handleVideoTouchEnd = useCallback((e: TouchEvent) => {
+    if (progressBarRef.current?.contains(e.target as Node)) {
+      lastTapRef.current = 0
+      return
+    }
     const now = Date.now()
     if (now - lastTapRef.current < 300) {
       e.preventDefault()
@@ -1159,7 +1214,7 @@ export default function Player({
   if (!item) return null
 
   const isLive = item.kind === 'live'
-  const showProgress = !isLive && duration > 0
+  const showProgress = !isLive && Number.isFinite(duration) && duration > 0
   const bufferedPercent = buffered && buffered.length > 0 && duration > 0
     ? (buffered.end(buffered.length - 1) / duration) * 100
     : 0
@@ -1331,6 +1386,7 @@ export default function Player({
                     onTouchStart={handleTouchStart}
                     onTouchMove={handleTouchMove}
                     onTouchEnd={handleTouchEnd}
+                    onTouchCancel={handleTouchCancel}
                     role="slider"
                     aria-label="Progresso do vídeo"
                     aria-valuemin={0}

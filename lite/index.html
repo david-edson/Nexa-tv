@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080b12">
+  <meta name="description" content="NEXA TV — versão leve para navegadores e TVs antigos.">
+  <title>NEXA TV Leve</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;background:#080b12;color:#edf3fa;font:16px Arial,sans-serif}
+    header{padding:16px;background:#101722;border-bottom:1px solid #263344}
+    h1{display:inline;margin:0;color:#40baff;font-size:22px}
+    header span{margin-left:10px;color:#aab8c8;font-size:13px}
+    main{max-width:1100px;margin:0 auto;padding:16px}
+    .panel{margin-bottom:14px;padding:14px;background:#101722;border:1px solid #263344;border-radius:8px}
+    label{display:block;margin-bottom:8px;font-size:14px;font-weight:bold}
+    .row{display:flex;gap:8px}
+    input,button{min-height:44px;border:1px solid #34465c;border-radius:5px;font:inherit}
+    input{min-width:0;padding:8px;background:#080b12;color:#fff}
+    input[type=text]{flex:1}
+    input[type=file]{width:100%;margin-top:8px}
+    button{padding:8px 14px;background:#087cc8;color:#fff;font-weight:bold;cursor:pointer}
+    button:focus,input:focus{outline:3px solid #42baff;outline-offset:2px}
+    #status{min-height:20px;margin:10px 0 0;color:#aab8c8;font-size:13px}
+    #status.error{color:#ffaaaa}
+    .player{margin-bottom:14px}
+    #playing{min-height:22px;margin:0 0 8px;font-size:14px}
+    video{display:block;width:100%;max-height:58vh;background:#000}
+    .list-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+    .list-head input{flex:1}
+    #count{color:#aab8c8;font-size:13px}
+    #channels{margin:0;padding:0;list-style:none}
+    #channels li{border-top:1px solid #263344}
+    #channels button{display:block;width:100%;padding:10px;text-align:left;background:transparent;border:0;border-radius:0}
+    #channels button:hover,#channels button:focus{background:#142538}
+    .channel-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .channel-group{display:block;margin-top:4px;color:#9aabc0;font-size:12px}
+    .pages{display:flex;align-items:center;justify-content:center;gap:12px;padding-top:12px}
+    .pages button{min-width:90px}
+    @media(max-width:520px){header span{display:block;margin:5px 0 0}.row{display:block}.row button{width:100%;margin-top:8px}}
+  </style>
+</head>
+<body>
+  <header><h1>NEXA TV</h1><span>Versão leve para TVs e navegadores antigos</span></header>
+  <main>
+    <section class="panel">
+      <label for="playlist-url">Endereço da lista M3U</label>
+      <div class="row">
+        <input id="playlist-url" type="text" autocomplete="off" placeholder="https://exemplo.com/lista.m3u">
+        <button id="open-url" type="button">Abrir lista</button>
+      </div>
+      <label for="playlist-file" style="margin-top:12px">Ou escolha um arquivo M3U</label>
+      <input id="playlist-file" type="file" accept=".m3u,.m3u8,text/plain">
+      <p id="status" role="status">Carregue uma lista M3U para começar.</p>
+    </section>
+    <section class="panel player">
+      <p id="playing">Selecione um canal para assistir.</p>
+      <video id="video" controls autoplay></video>
+    </section>
+    <section class="panel">
+      <div class="list-head">
+        <input id="search" type="text" autocomplete="off" placeholder="Buscar canal">
+        <span id="count"></span>
+      </div>
+      <ul id="channels"></ul>
+      <div class="pages">
+        <button id="previous" type="button">Anterior</button>
+        <span id="page-label">0 / 0</span>
+        <button id="next" type="button">Próxima</button>
+      </div>
+    </section>
+  </main>
+  <script>
+  (function(){
+    var pageSize=40, entries=[], page=0, searchTimer=0;
+    var urlInput=document.getElementById('playlist-url');
+    var fileInput=document.getElementById('playlist-file');
+    var searchInput=document.getElementById('search');
+    var list=document.getElementById('channels');
+    var status=document.getElementById('status');
+    var count=document.getElementById('count');
+    var pageLabel=document.getElementById('page-label');
+    var video=document.getElementById('video');
+    var playing=document.getElementById('playing');
+
+    function setStatus(message,isError){
+      status.className=isError?'error':'';
+      status.textContent=message;
+    }
+    function absoluteUrl(value,base){
+      if(/^[a-z][a-z0-9+.-]*:\/\//i.test(value))return value;
+      if(!base)return value;
+      var origin=(base.match(/^([a-z][a-z0-9+.-]*:\/\/[^/]+)/i)||[])[1]||'';
+      if(value.indexOf('//')===0)return base.substring(0,base.indexOf(':')+1)+value;
+      if(value.charAt(0)==='/')return origin+value;
+      var clean=base.split('#')[0].split('?')[0], slash=clean.lastIndexOf('/');
+      return (slash>=0?clean.substring(0,slash+1):clean+'/')+value;
+    }
+    function extinfName(line){
+      var quoted=false;
+      for(var i=0;i<line.length;i++){
+        if(line.charAt(i)==='"')quoted=!quoted;
+        else if(line.charAt(i)===','&&!quoted)return line.substring(i+1).replace(/^\s+|\s+$/g,'');
+      }
+      return '';
+    }
+    function attr(line,name){
+      var expression=new RegExp(name+'="([^"]*)"','i'), found=line.match(expression);
+      return found?found[1]:'';
+    }
+    function parsePlaylist(text,base){
+      var result=[], current=null, start=0, end, line;
+      while(start<text.length){
+        end=text.indexOf('\n',start);
+        if(end<0)end=text.length;
+        line=text.substring(start,end).replace(/\r/g,'').replace(/^\s+|\s+$/g,'');
+        start=end+1;
+        if(!line)continue;
+        if(line.indexOf('#EXTINF:')===0){
+          current={name:extinfName(line)||'Canal',group:attr(line,'group-title')};
+        }else if(line.charAt(0)!=='#'&&current){
+          current.url=absoluteUrl(line,base);
+          result.push(current);
+          current=null;
+        }
+      }
+      return result;
+    }
+    function matches(entry,query){
+      return !query||entry.name.toLowerCase().indexOf(query)>=0||(entry.group||'').toLowerCase().indexOf(query)>=0;
+    }
+    function openChannel(entry){
+      playing.textContent=entry.name;
+      video.src='/api/proxy/live?url='+encodeURIComponent(entry.url);
+      video.load();
+      var result=video.play();
+      if(result&&typeof result.catch==='function')result.catch(function(){});
+    }
+    function render(){
+      var query=searchInput.value.toLowerCase().replace(/^\s+|\s+$/g,'');
+      var total=0,i,first,last,shown=0,button,item,label,group;
+      for(i=0;i<entries.length;i++)if(matches(entries[i],query))total++;
+      var pages=Math.ceil(total/pageSize);
+      if(pages===0)page=0;
+      else if(page>=pages)page=pages-1;
+      first=page*pageSize;last=first+pageSize;
+      list.innerHTML='';
+      for(i=0;i<entries.length&&shown<last;i++){
+        item=entries[i];
+        if(!matches(item,query))continue;
+        if(shown>=first){
+          var row=document.createElement('li');
+          button=document.createElement('button');
+          button.type='button';
+          label=document.createElement('span');
+          label.className='channel-name';
+          label.textContent=item.name;
+          button.appendChild(label);
+          if(item.group){
+            group=document.createElement('span');
+            group.className='channel-group';
+            group.textContent=item.group;
+            button.appendChild(group);
+          }
+          button.onclick=(function(selected){return function(){openChannel(selected);};})(item);
+          row.appendChild(button);
+          list.appendChild(row);
+        }
+        shown++;
+      }
+      count.textContent=total+' canais';
+      pageLabel.textContent=(pages?page+1:0)+' / '+pages;
+      document.getElementById('previous').disabled=page===0;
+      document.getElementById('next').disabled=pages===0||page>=pages-1;
+      if(total===0&&entries.length)list.innerHTML='<li style="padding:12px;color:#aab8c8">Nenhum canal encontrado.</li>';
+    }
+    function loadPlaylist(text,base){
+      entries=parsePlaylist(text,base);
+      page=0;
+      searchInput.value='';
+      render();
+      if(entries.length)setStatus(entries.length+' canais carregados.');
+      else setStatus('A lista não contém canais M3U válidos.',true);
+    }
+    function openUrl(){
+      var address=urlInput.value.replace(/^\s+|\s+$/g,'');
+      if(!/^https?:\/\//i.test(address)){setStatus('Informe um endereço iniciado por http:// ou https://.',true);return;}
+      var request=new XMLHttpRequest();
+      setStatus('Carregando lista...');
+      request.onreadystatechange=function(){
+        if(request.readyState!==4)return;
+        var responseStatus=request.status, content=request.responseText;
+        request.onreadystatechange=null;
+        request.onerror=null;
+        request=null;
+        if(responseStatus>=200&&responseStatus<300)loadPlaylist(content,address);
+        else setStatus('Não foi possível carregar a lista (HTTP '+responseStatus+').',true);
+      };
+      request.onerror=function(){setStatus('Falha de conexão ao carregar a lista.',true);};
+      request.open('GET','/api/proxy/m3u?url='+encodeURIComponent(address),true);
+      request.send(null);
+    }
+    document.getElementById('open-url').onclick=openUrl;
+    urlInput.onkeydown=function(event){event=event||window.event;if(event.keyCode===13)openUrl();};
+    fileInput.onchange=function(){
+      var file=fileInput.files&&fileInput.files[0];
+      if(!file)return;
+      if(typeof FileReader==='undefined'){setStatus('Este navegador não permite abrir arquivos locais. Use o endereço M3U.',true);return;}
+      var reader=new FileReader();
+      setStatus('Lendo arquivo...');
+      reader.onload=function(){loadPlaylist(String(reader.result||''),'');};
+      reader.onerror=function(){setStatus('Não foi possível ler o arquivo.',true);};
+      reader.readAsText(file);
+    };
+    function scheduleSearch(){window.clearTimeout(searchTimer);searchTimer=window.setTimeout(function(){page=0;render();},180);}
+    searchInput.onkeyup=scheduleSearch;
+    searchInput.onchange=scheduleSearch;
+    searchInput.oninput=scheduleSearch;
+    document.getElementById('previous').onclick=function(){if(page>0){page--;render();}};
+    document.getElementById('next').onclick=function(){page++;render();};
+    render();
+  })();
+  </script>
+</body>
+</html>
