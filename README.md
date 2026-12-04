@@ -25,6 +25,8 @@ Configure o serviço Web com o diretório `nexa-tv` como raiz do projeto, se nec
 
 O site publicado em HTTPS pode ser instalado como PWA pelo navegador. O app shell e os ícones ficam disponíveis offline; catálogos, autenticação e reprodução continuam dependendo do backend e da internet.
 
+O build Android inclui uma saída JavaScript legada e polyfills para WebViews antigos, mantendo compatibilidade com aparelhos a partir do Android 6 (minSdk 23), incluindo Android 7.1.2.
+
 O comando `start` inicia o backend, que também serve os arquivos de `dist/` e usa a porta `PORT` definida pelo Render.
 
 ### Compatibilidade com dispositivos antigos
