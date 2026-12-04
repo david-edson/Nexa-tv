@@ -26,6 +26,8 @@ type ActiveEpisodeContext = {
   seriesItem: MediaItem
 }
 
+type AppProps = { legacy?: boolean }
+
 const nav: { id: Page; label: string; icon: typeof Tv }[] = [
   { id: 'home', label: 'Início', icon: MonitorPlay },
   { id: 'live', label: 'TV ao vivo', icon: Tv },
@@ -58,7 +60,19 @@ function buildPlayableItem(item: MediaItem): MediaItem {
   return item
 }
 
-export default function App() {
+function readFileAsText(file: File): Promise<string> {
+  if (typeof file.text === 'function') return file.text()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => typeof reader.result === 'string'
+      ? resolve(reader.result)
+      : reject(new Error('Não foi possível ler o arquivo selecionado.'))
+    reader.onerror = () => reject(reader.error || new Error('Não foi possível ler o arquivo selecionado.'))
+    reader.readAsText(file)
+  })
+}
+
+export default function App({ legacy = false }: AppProps) {
   const [page, setPage] = useState<Page>('home')
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [profileStore, setProfileStore] = useState(loadProfileStore)
@@ -111,6 +125,70 @@ export default function App() {
     loadPlaylists().then(items => { if (mounted) setPlaylists(items) })
     return () => { mounted = false }
   }, [])
+
+  useEffect(() => {
+    if (!legacy) return
+
+    function moveFocus(event: KeyboardEvent) {
+      const key = event.key || ({ 37: 'ArrowLeft', 38: 'ArrowUp', 39: 'ArrowRight', 40: 'ArrowDown' } as Record<number, string>)[event.keyCode]
+      if (!key) return
+      const direction = key.replace('Arrow', '').toLowerCase()
+      if (direction !== 'up' && direction !== 'down' && direction !== 'left' && direction !== 'right') return
+
+      const active = document.activeElement as HTMLElement | null
+      if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return
+
+      const scope = document.querySelector('[role="dialog"][aria-modal="true"]') || document
+      const matches = scope.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])')
+      const candidates: HTMLElement[] = []
+      for (let index = 0; index < matches.length; index++) {
+        const candidate = matches[index]
+        if (candidate.getClientRects().length > 0 && candidate.getAttribute('aria-hidden') !== 'true') candidates.push(candidate)
+      }
+      if (!candidates.length) return
+
+      if (!active || candidates.indexOf(active) < 0 || !scope.contains(active)) {
+        candidates[0].focus()
+        event.preventDefault()
+        return
+      }
+
+      const currentRect = active.getBoundingClientRect()
+      const currentX = currentRect.left + currentRect.width / 2
+      const currentY = currentRect.top + currentRect.height / 2
+      let nearest: HTMLElement | null = null
+      let nearestScore = Infinity
+
+      for (const candidate of candidates) {
+        if (candidate === active) continue
+        const rect = candidate.getBoundingClientRect()
+        const dx = rect.left + rect.width / 2 - currentX
+        const dy = rect.top + rect.height / 2 - currentY
+        const primary = direction === 'up' ? -dy : direction === 'down' ? dy : direction === 'left' ? -dx : dx
+        if (primary <= 0) continue
+        const cross = direction === 'up' || direction === 'down' ? Math.abs(dx) : Math.abs(dy)
+        const score = primary + cross * 1.5
+        if (score < nearestScore) {
+          nearest = candidate
+          nearestScore = score
+        }
+      }
+
+      if (nearest) {
+        event.preventDefault()
+        nearest.focus()
+        nearest.scrollIntoView(false)
+      }
+    }
+
+    window.addEventListener('keydown', moveFocus)
+    return () => window.removeEventListener('keydown', moveFocus)
+  }, [legacy])
+
+  useEffect(() => {
+    if (!legacy || !profileChooserOpen) return
+    document.querySelector<HTMLElement>('.profiles-overlay .profile-choice')?.focus()
+  }, [legacy, profileChooserOpen])
 
   useEffect(() => {
     try {
@@ -243,7 +321,7 @@ export default function App() {
   async function importFile(file?: File) {
     if (!file) return
     try {
-      const content = await file.text()
+      const content = await readFileAsText(file)
       const pid = newId()
       addPlaylist(listName || file.name.replace(/\.[^.]+$/, ''), file.name, parseM3U(content, pid.slice(0, 8)), undefined, pid)
       setListName('')
@@ -395,10 +473,10 @@ export default function App() {
   const featured = profileItems.find(i => i.kind === 'live') || profileItems[0]
 
   return (
-    <div className="app-shell">
-      <StartupSplash />
+    <div className={`app-shell${legacy ? ' app-shell--legacy' : ''}`}>
+      {!legacy && <StartupSplash />}
       <aside className={`sidebar ${mobileMenu ? 'open' : ''}`}>
-        <div className="brand"><img className="brand-logo" src="./icons/nexa-tv-horizontal.svg" alt="NEXA TV" /><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)}><X /></button></div>
+        <div className="brand"><img className="brand-logo" src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" /><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)}><X /></button></div>
         <div className="side-caption">MENU PRINCIPAL</div>
         <nav>
           {nav.map(item => (

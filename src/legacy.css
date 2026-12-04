@@ -1,0 +1,26 @@
+.app-shell--legacy {
+  font-family: Arial, sans-serif;
+}
+
+.app-shell--legacy *,
+.app-shell--legacy *::before,
+.app-shell--legacy *::after {
+  animation: none !important;
+  scroll-behavior: auto !important;
+  transition: none !important;
+}
+
+.app-shell--legacy button,
+.app-shell--legacy input {
+  min-height: 44px;
+}
+
+.app-shell--legacy button:focus,
+.app-shell--legacy input:focus {
+  outline: 3px solid #42baff !important;
+  outline-offset: 3px;
+}
+
+.app-shell--legacy .profile-choice {
+  min-height: 145px;
+}

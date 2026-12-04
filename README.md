@@ -20,12 +20,18 @@ Abra **http://127.0.0.1:5173** (o Vite sobe a interface e o backend na porta 878
 
 Configure o serviço Web com o diretório `nexa-tv` como raiz do projeto, se necessário:
 
-- **Build Command:** `npm run build`
+- **Build Command:** `npm run build:web`
 - **Start Command:** `npm start`
 
 O site publicado em HTTPS pode ser instalado como PWA pelo navegador. O app shell e os ícones ficam disponíveis offline; catálogos, autenticação e reprodução continuam dependendo do backend e da internet.
 
 O comando `start` inicia o backend, que também serve os arquivos de `dist/` e usa a porta `PORT` definida pelo Render.
+
+### Compatibilidade com dispositivos antigos
+
+`npm run build:web` gera o site moderno na raiz e uma versão web compatível em `/tv-legacy/`. Essa versão usa um bundle legado, remove a abertura em vídeo e oferece foco visível para controle remoto. O alvo inclui Safari/iOS 9 e Android/Chrome antigos; TVs Philips com Titan OS variam por modelo, então a reprodução ainda depende dos formatos e codecs aceitos pelo navegador da TV.
+
+Os builds de Android, iOS e Windows usam `npm run build:app` e não incluem essa versão legada. Para desenvolvimento local, execute `npm run build:web` e `npm start`, depois abra `http://localhost:8787/tv-legacy/`.
 
 ## Aplicativos para Android, Windows e iOS
 
@@ -64,7 +70,10 @@ A página **Apoiar NEXA TV** está disponível no menu. O botão de contribuiç�
 | Comando | O que faz |
 |---|---|
 | `npm run dev` | Backend (8787) + interface (5173) |
-| `npm run build` | Checagem de tipos + build de produção (`dist/`) |
+| `npm run build` | Build do site moderno e da versão legada em `/tv-legacy/` |
+| `npm run build:app` | Checagem de tipos + build moderno usado por Android, iOS e Windows |
+| `npm run build:web` | Build do site moderno + versão legada (Render) |
+| `npm run build:legacy-web` | Só a versão web legada |
 | `npm run preview` | Backend + build de produção em http://127.0.0.1:4173 |
 | `npm run typecheck` | Só TypeScript |
 | `npm test` | Testes do parser M3U, perfis/Kids e backend (com provedor IPTV simulado) |
@@ -77,6 +86,8 @@ No VS Code há também `.vscode/launch.json` para depurar o backend (F5).
 ```
 server/index.mjs        Backend: Xtream, proxy de mídia (TS/MP4/HLS), proxy de listas M3U
 src/App.tsx             Interface principal (navegação, busca, listas e perfis)
+src/legacy-main.tsx     Entrada da versão web compatível com dispositivos antigos
+vite.legacy.config.ts   Build separado para Safari/iOS e Android antigos
 src/components/Player   Player (HLS.js + MPEG-TS.js + nativo) com fallback automático
 src/components/SeriesModal  Temporadas e episódios
 src/components/ProfileSwitcher.tsx  Seletor e gerenciamento de perfis
