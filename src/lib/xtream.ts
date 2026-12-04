@@ -6,6 +6,9 @@ export type XtreamCredentials = { server: string; username: string; password: st
 export type XtreamCatalog = {
   sessionId: string
   items: MediaItem[]
+  paged?: boolean
+  catalogCounts?: { live: number; movie: number; series: number }
+  catalogCategories?: { live: string[]; movie: string[]; series: string[] }
   liveCount: number
   movieCount: number
   seriesCount: number
@@ -17,7 +20,7 @@ export type XtreamCatalog = {
 const BACKEND_DOWN = 'Não foi possível acessar o backend NEXA TV. Verifique a conexão e se o serviço está ativo.'
 const XTREAM_CONNECT_TIMEOUT_MS = 120000
 
-export async function connectXtream(input: XtreamCredentials): Promise<XtreamCatalog> {
+export async function connectXtream(input: XtreamCredentials, paged = false): Promise<XtreamCatalog> {
   const rawServer = input.server.trim().replace(/\/+$/, '')
   if (!rawServer) {
     throw new Error('Informe o endereço do servidor.')
@@ -39,7 +42,8 @@ export async function connectXtream(input: XtreamCredentials): Promise<XtreamCat
       body: JSON.stringify({
         server,
         username: input.username.trim(),
-        password: input.password
+        password: input.password,
+        paged
       }),
       signal: controller.signal
     })
@@ -60,6 +64,35 @@ export async function connectXtream(input: XtreamCredentials): Promise<XtreamCat
     throw new Error(data.error || `Falha na conexão (HTTP ${response.status}).`)
   }
   return data
+}
+
+export async function fetchXtreamCatalogPage(
+  sessionId: string,
+  options: { kind: 'all' | 'live' | 'movie' | 'series'; offset: number; limit: number; query?: string; group?: string; ids?: string[]; kids?: boolean }
+): Promise<{ items: MediaItem[]; total: number; hasMore: boolean }> {
+  const params: [string, string][] = [
+    ['kind', options.kind],
+    ['offset', String(options.offset)],
+    ['limit', String(options.limit)]
+  ]
+  if (options.query) params.push(['q', options.query])
+  if (options.group && options.group !== 'Todas') params.push(['group', options.group])
+  if (options.ids?.length) params.push(['ids', options.ids.join(',')])
+  if (options.kids) params.push(['kids', '1'])
+  const search = params.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&')
+
+  let response: Response
+  try {
+    response = await fetch(apiUrl(`/api/xtream/catalog/${encodeURIComponent(sessionId)}?${search}`), {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(45000)
+    })
+  } catch {
+    throw new Error(BACKEND_DOWN)
+  }
+  const data = await response.json().catch(() => ({})) as { items?: MediaItem[]; total?: number; hasMore?: boolean; error?: string }
+  if (!response.ok) throw new Error(data.error || `Falha ao carregar o catálogo (HTTP ${response.status}).`)
+  return { items: data.items || [], total: data.total || 0, hasMore: data.hasMore === true }
 }
 
 export async function fetchSeriesDetails(

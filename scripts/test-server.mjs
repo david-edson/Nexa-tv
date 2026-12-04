@@ -147,6 +147,30 @@ test('connect: catálogo completo, gzip, validade e sessão estável', async () 
   assert.ok(fs.existsSync(path.join(process.env.NEXA_DATA_DIR, 'sessions.json')), 'sessão persistida')
 })
 
+test('connect paginado: retorna só metadados e serve páginas filtradas', async () => {
+  const response = await post('/api/xtream/connect', { server: P, username: 'u', password: 'p', paged: true })
+  const body = await response.json()
+  assert.equal(response.status, 200)
+  assert.equal(body.paged, true)
+  assert.deepEqual(body.items, [])
+  assert.deepEqual(body.catalogCounts, { live: 2, movie: 1, series: 1 })
+  assert.deepEqual(body.catalogCategories, { live: ['Abertos'], movie: ['Ação'], series: ['Drama'] })
+
+  const first = await fetch(`${A}/api/xtream/catalog/${body.sessionId}?kind=live&offset=0&limit=1`)
+  const firstPage = await first.json()
+  assert.equal(first.status, 200)
+  assert.equal(firstPage.items.length, 1)
+  assert.equal(firstPage.items[0].name, 'Canal Um')
+  assert.equal(firstPage.total, 2)
+  assert.equal(firstPage.hasMore, true)
+
+  const filtered = await fetch(`${A}/api/xtream/catalog/${body.sessionId}?kind=live&group=${encodeURIComponent('Abertos')}&offset=1&limit=1`)
+  const filteredPage = await filtered.json()
+  assert.equal(filtered.status, 200)
+  assert.equal(filteredPage.items[0].name, 'Canal Dois (HLS)')
+  assert.equal(filteredPage.hasMore, false)
+})
+
 test('connect: preserva caminho base do servidor Xtream', async () => {
   const r = await post('/api/xtream/connect', { server: `${P}/painel`, username: 'u', password: 'p' })
   const body = await r.json()

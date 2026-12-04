@@ -56,6 +56,7 @@ class ApiError extends Error {
 // ───────────────────────── Sessões Xtream ─────────────────────────
 // As credenciais ficam somente aqui (disco local, server/data/sessions.json) e nunca no navegador.
 const sessions = new Map()
+const xtreamCatalogs = new Map()
 
 function loadSessions() {
   try {
@@ -582,12 +583,70 @@ const server = http.createServer(async (req, res) => {
         url: '', kind: 'series', plot: str(x.plot), rating: str(x.rating), genre: str(x.genre), year: str(x.releaseDate || x.release_date)
       }))
 
+      const catalogCounts = {
+        live: arr(live).length,
+        movie: arr(movies).length,
+        series: arr(series).length
+      }
+      const catalogCategories = {
+        live: arr(lc).map(category => category.category_name).filter(Boolean),
+        movie: arr(mc).map(category => category.category_name).filter(Boolean),
+        series: arr(sc).map(category => category.category_name).filter(Boolean)
+      }
+      if (b.paged === true) {
+        xtreamCatalogs.set(sid, { items: out, createdAt: Date.now() })
+        while (xtreamCatalogs.size > 3) xtreamCatalogs.delete(xtreamCatalogs.keys().next().value)
+      }
+
       return json(req, res, 200, {
-        sessionId: sid, items: out,
-        liveCount: arr(live).length, movieCount: arr(movies).length, seriesCount: arr(series).length,
+        sessionId: sid, items: b.paged === true ? [] : out, paged: b.paged === true,
+        catalogCounts: b.paged === true ? catalogCounts : undefined,
+        catalogCategories: b.paged === true ? catalogCategories : undefined,
+        liveCount: catalogCounts.live, movieCount: catalogCounts.movie, seriesCount: catalogCounts.series,
         accountStatus: account.user_info.status || 'desconhecido',
         expiration: formatExpiration(account.user_info.exp_date),
         warnings
+      })
+    }
+
+    const catalogMatch = u.pathname.match(/^\/api\/xtream\/catalog\/([a-f0-9]{48})$/)
+    if (req.method === 'GET' && catalogMatch) {
+      const [, sid] = catalogMatch
+      const cached = xtreamCatalogs.get(sid)
+      if (!cached || Date.now() - cached.createdAt > 30 * 60 * 1000) {
+        xtreamCatalogs.delete(sid)
+        return json(req, res, 410, { error: 'O catálogo expirou. Conecte novamente sua lista Xtream.' })
+      }
+      cached.createdAt = Date.now()
+
+      const kind = u.searchParams.get('kind') || 'all'
+      if (!['all', 'live', 'movie', 'series'].includes(kind)) {
+        throw new ApiError('Tipo de catálogo inválido.')
+      }
+      const offset = Math.max(0, Number.parseInt(u.searchParams.get('offset') || '0', 10) || 0)
+      const limit = Math.min(60, Math.max(1, Number.parseInt(u.searchParams.get('limit') || '24', 10) || 24))
+      const query = (u.searchParams.get('q') || '').trim().toLocaleLowerCase()
+      const group = u.searchParams.get('group') || ''
+      const ids = (u.searchParams.get('ids') || '').split(',').filter(Boolean)
+      const kids = u.searchParams.get('kids') === '1'
+      let items = cached.items
+      if (kind !== 'all') items = items.filter(item => item.kind === kind)
+      if (query) items = items.filter(item => String(item.name || '').toLocaleLowerCase().includes(query))
+      if (group) items = items.filter(item => item.group === group)
+      if (ids.length) {
+        const wanted = new Set(ids)
+        items = items.filter(item => wanted.has(item.id))
+      }
+      if (kids) {
+        items = items.filter(item =>
+          (item.kind === 'movie' || item.kind === 'series') &&
+          item.rating && /^(?:l|livre|g|tv-y|tv-g|0\s*anos?|tv-y7(?:-fv)?|(?:10|12)\s*(?:anos?|years? old|\+)|\+(?:10|12)|tv-(?:10|12))$/i.test(String(item.rating).trim())
+        )
+      }
+      return json(req, res, 200, {
+        items: items.slice(offset, offset + limit),
+        total: items.length,
+        hasMore: offset + limit < items.length
       })
     }
 
@@ -603,6 +662,7 @@ const server = http.createServer(async (req, res) => {
     const sessionMatch = u.pathname.match(/^\/api\/xtream\/session\/([a-f0-9]{48})$/)
     if (req.method === 'DELETE' && sessionMatch) {
       const removed = sessions.delete(sessionMatch[1])
+      xtreamCatalogs.delete(sessionMatch[1])
       if (removed) saveSessions()
       return json(req, res, 200, { ok: true, removed })
     }

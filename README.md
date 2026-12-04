@@ -29,7 +29,9 @@ O comando `start` inicia o backend, que também serve os arquivos de `dist/` e u
 
 ### Compatibilidade com dispositivos antigos
 
-`npm run build:web` gera o site moderno na raiz e duas versões completas em `/tv-legacy/` e `/tv-lite/`. Ambas mantêm canais, filmes, séries, perfis, favoritos, listas M3U/Xtream e player; retiram a abertura e animações decorativas. A versão legada inclui polyfills para navegadores mais antigos. A ultraleve usa módulos modernos, sem essa camada de compatibilidade, e é indicada para aparelhos modestos cujo navegador já suporte módulos JavaScript.
+`npm run build:web` gera o site moderno na raiz e duas versões completas em `/tv-legacy/` e `/tv-lite/`. Ambas mantêm canais, filmes, séries, perfis, favoritos, listas M3U/Xtream e player; retiram a abertura e animações decorativas. As conexões Xtream nessas versões carregam o catálogo em páginas para reduzir o uso de memória. A versão legada inclui polyfills para navegadores mais antigos. A ultraleve usa módulos modernos, sem essa camada de compatibilidade, e é indicada para aparelhos modestos cujo navegador já suporte módulos JavaScript.
+
+Na paginação Xtream, o catálogo completo fica temporariamente no backend e as páginas são carregadas conforme a navegação. Se a sessão do serviço reiniciar ou o catálogo ficar inativo por 30 minutos, reconecte a lista para recarregar o catálogo.
 
 Para desenvolvimento local, execute `npm run build:web` e `npm start`; acesse `http://localhost:8787/tv-legacy/` ou `http://localhost:8787/tv-lite/`.
 

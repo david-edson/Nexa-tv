@@ -4,7 +4,7 @@ import {
   Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck
 } from 'lucide-react'
 import { groupSeriesItems, parseM3U } from './lib/m3u'
-import { connectXtream, fetchM3uViaBackend, removeXtreamSession } from './lib/xtream'
+import { connectXtream, fetchM3uViaBackend, fetchXtreamCatalogPage, removeXtreamSession } from './lib/xtream'
 import { apiUrl } from './lib/api'
 import { loadPlaylists, newId, savePlaylists } from './lib/storage'
 import { isKidAppropriate, loadProfileStore, MAX_PROFILES, saveProfileStore } from './lib/profiles'
@@ -94,20 +94,36 @@ export default function App({ legacy = false }: AppProps) {
   const [listName, setListName] = useState('')
   const [m3uUrl, setM3uUrl] = useState('')
   const [xtream, setXtream] = useState({ server: '', username: '', password: '' })
+  const [remoteItems, setRemoteItems] = useState<MediaItem[]>([])
+  const [remoteOffsets, setRemoteOffsets] = useState<Record<string, number>>({})
+  const [remoteHasMore, setRemoteHasMore] = useState(false)
+  const [remoteLoading, setRemoteLoading] = useState(false)
+  const [remoteError, setRemoteError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
 
-  const allItems = useMemo(() => playlists.flatMap(p => groupSeriesItems(p.items, p.id.slice(0, 8))), [playlists])
+  const allItems = useMemo(() => playlists.reduce<MediaItem[]>(
+    (items, playlist) => items.concat(groupSeriesItems(playlist.items, playlist.id.slice(0, 8))),
+    []
+  ), [playlists])
   const activeProfile = profileStore.profiles.find(profile => profile.id === profileStore.activeProfileId) || profileStore.profiles[0]
   const favorites = activeProfile?.favorites || []
+  const remotePlaylists = useMemo(
+    () => playlists.filter(playlist => playlist.sessionId && playlist.catalogCounts),
+    [playlists]
+  )
   const favoriteSet = useMemo(() => new Set(favorites), [favorites])
   const profileItems = useMemo(
     () => activeProfile?.isKids ? allItems.filter(isKidAppropriate) : allItems,
     [activeProfile, allItems]
   )
   const recentItems = useMemo(() => {
-    const itemsById = new Map(profileItems.map(item => [item.id, item]))
+    const itemsById = new Map([...profileItems, ...remoteItems].map(item => [item.id, item]))
     return (activeProfile?.recent || []).map(id => itemsById.get(id)).filter((item): item is MediaItem => Boolean(item))
-  }, [activeProfile, profileItems])
+  }, [activeProfile, profileItems, remoteItems])
+  const homeItems = useMemo(
+    () => activeProfile?.isKids ? remoteItems.filter(isKidAppropriate) : remoteItems,
+    [activeProfile, remoteItems]
+  )
 
   const seriesSessionMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -126,6 +142,66 @@ export default function App({ legacy = false }: AppProps) {
     loadPlaylists().then(items => { if (mounted) setPlaylists(items) })
     return () => { mounted = false }
   }, [])
+
+  useEffect(() => {
+    let active = true
+    const kind = page === 'live' || page === 'movies' || page === 'series' ? page === 'movies' ? 'movie' : page : 'all'
+    const ids = page === 'favorites' ? favorites : undefined
+    const query = page === 'search' ? deferredQuery.trim() : ''
+    const needsCatalog = remotePlaylists.length > 0 && page !== 'settings' && page !== 'support' &&
+      (page !== 'favorites' || Boolean(ids?.length)) && (page !== 'search' || Boolean(query))
+
+    setRemoteItems([])
+    setRemoteOffsets({})
+    setRemoteHasMore(false)
+    setRemoteError('')
+    if (!needsCatalog) {
+      setRemoteLoading(false)
+      return () => { active = false }
+    }
+
+    const limit = page === 'home' ? 12 : pageSize
+    setRemoteLoading(true)
+    Promise.all(remotePlaylists.map(async playlist => {
+      const sessionId = playlist.sessionId!
+      const result = await fetchXtreamCatalogPage(sessionId, {
+        kind,
+        offset: 0,
+        limit,
+        query,
+        group: page === 'live' || page === 'movies' || page === 'series' ? group : undefined,
+        ids,
+        kids: activeProfile.isKids
+      })
+      const recentResult = page === 'home' && activeProfile.recent.length
+        ? await fetchXtreamCatalogPage(sessionId, {
+          kind: 'all',
+          offset: 0,
+          limit: 24,
+          ids: activeProfile.recent,
+          kids: activeProfile.isKids
+        })
+        : null
+      return { sessionId, ...result, recentItems: recentResult?.items || [] }
+    })).then(results => {
+      if (!active) return
+      setRemoteItems(results.reduce<MediaItem[]>(
+        (items, result) => items.concat(result.items, result.recentItems),
+        []
+      ))
+      setRemoteOffsets(results.reduce<Record<string, number>>((offsets, result) => {
+        offsets[result.sessionId] = result.items.length
+        return offsets
+      }, {}))
+      setRemoteHasMore(results.some(result => result.hasMore))
+    }).catch(error => {
+      if (active) setRemoteError(error instanceof Error ? error.message : 'Não foi possível carregar o catálogo Xtream.')
+    }).finally(() => {
+      if (active) setRemoteLoading(false)
+    })
+
+    return () => { active = false }
+  }, [remotePlaylists, page, group, deferredQuery, favorites, activeProfile.isKids, pageSize])
 
   useEffect(() => {
     if (!legacy) return
@@ -211,7 +287,7 @@ export default function App({ legacy = false }: AppProps) {
   }, [message, page])
 
   const filtered = useMemo(() => {
-    let items = profileItems
+    let items = [...profileItems, ...remoteItems]
     if (page === 'live') items = items.filter(i => i.kind === 'live')
     if (page === 'movies') items = items.filter(i => i.kind === 'movie')
     if (page === 'series') items = items.filter(i => i.kind === 'series')
@@ -225,25 +301,74 @@ export default function App({ legacy = false }: AppProps) {
       items = items.filter(i => i.name.toLocaleLowerCase().includes(q))
     }
     return items
-  }, [profileItems, page, favoriteSet, group, deferredQuery])
+  }, [profileItems, remoteItems, page, favoriteSet, group, deferredQuery])
 
   const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
 
   const groups = useMemo(() => {
     const targetKind = page === 'movies' ? 'movie' : page === 'series' ? 'series' : 'live'
-    return ['Todas', ...Array.from(new Set(profileItems.filter(i => i.kind === targetKind).map(i => i.group))).sort()]
-  }, [profileItems, page])
+    const remoteGroups = remotePlaylists.reduce<string[]>(
+      (groups, playlist) => groups.concat(playlist.catalogCategories?.[targetKind] || []),
+      []
+    )
+    return ['Todas', ...Array.from(new Set([
+      ...profileItems.filter(i => i.kind === targetKind).map(i => i.group),
+      ...remoteGroups
+    ])).sort()]
+  }, [profileItems, remotePlaylists, page])
 
   const counts = useMemo(() => profileItems.reduce((acc, item) => {
     if (item.kind === 'live') acc.live++
     else if (item.kind === 'movie') acc.movies++
     else if (item.kind === 'series') acc.series++
     return acc
-  }, { live: 0, movies: 0, series: 0 }), [profileItems])
+  }, {
+    live: remotePlaylists.reduce((total, playlist) => total + (playlist.catalogCounts?.live || 0), 0),
+    movies: remotePlaylists.reduce((total, playlist) => total + (playlist.catalogCounts?.movie || 0), 0),
+    series: remotePlaylists.reduce((total, playlist) => total + (playlist.catalogCounts?.series || 0), 0)
+  }), [profileItems, remotePlaylists])
 
   function persist(next: Playlist[]) {
     setPlaylists(next)
     void savePlaylists(next).catch(() => setMessage('Não foi possível salvar a biblioteca.'))
+  }
+
+  async function loadMoreRemote() {
+    if (remoteLoading || !remoteHasMore) return
+    const kind = page === 'live' || page === 'movies' || page === 'series' ? page === 'movies' ? 'movie' : page : 'all'
+    const query = page === 'search' ? deferredQuery.trim() : ''
+    const ids = page === 'favorites' ? favorites : undefined
+    setRemoteLoading(true)
+    setRemoteError('')
+    try {
+      const results = await Promise.all(remotePlaylists.map(async playlist => {
+        const sessionId = playlist.sessionId!
+        const result = await fetchXtreamCatalogPage(sessionId, {
+          kind,
+          offset: remoteOffsets[sessionId] || 0,
+          limit: pageSize,
+          query,
+          group: page === 'live' || page === 'movies' || page === 'series' ? group : undefined,
+          ids,
+          kids: activeProfile.isKids
+        })
+        return { sessionId, ...result }
+      }))
+      setRemoteItems(current => results.reduce<MediaItem[]>(
+        (items, result) => items.concat(result.items),
+        current.slice()
+      ))
+      setRemoteOffsets(current => {
+        const next = { ...current }
+        for (const result of results) next[result.sessionId] = (current[result.sessionId] || 0) + result.items.length
+        return next
+      })
+      setRemoteHasMore(results.some(result => result.hasMore))
+    } catch (error) {
+      setRemoteError(error instanceof Error ? error.message : 'Não foi possível carregar mais itens Xtream.')
+    } finally {
+      setRemoteLoading(false)
+    }
   }
 
   function recordRecent(itemId: string) {
@@ -371,8 +496,25 @@ export default function App({ legacy = false }: AppProps) {
     setConnectingXtream(true)
     setXtreamFeedback({ type: 'info', text: 'Validando acesso e consultando canais, filmes e séries...' })
     try {
-      const catalog = await connectXtream(xtream)
-      addPlaylist(`Xtream — ${xtream.username.trim()}`, xtream.server.trim().replace(/\/$/, ''), catalog.items, catalog.sessionId)
+      const catalog = await connectXtream(xtream, legacy)
+      if (catalog.paged && catalog.catalogCounts && catalog.catalogCategories) {
+        const playlist: Playlist = {
+          id: newId(),
+          name: `Xtream — ${xtream.username.trim()}`,
+          source: xtream.server.trim().replace(/\/$/, ''),
+          addedAt: Date.now(),
+          sessionId: catalog.sessionId,
+          catalogCounts: catalog.catalogCounts,
+          catalogCategories: catalog.catalogCategories,
+          items: []
+        }
+        persist([...playlists, playlist])
+        setPage('live')
+        setGroup('Todas')
+        setMessage('Conta Xtream conectada. Carregando canais em partes.')
+      } else {
+        addPlaylist(`Xtream — ${xtream.username.trim()}`, xtream.server.trim().replace(/\/$/, ''), catalog.items, catalog.sessionId)
+      }
       const warningText = catalog.warnings?.length ? ` Catálogo parcial: ${catalog.warnings.join('; ')}.` : ''
       setXtreamFeedback({
         type: warningText ? 'warning' : 'success',
@@ -521,11 +663,12 @@ export default function App({ legacy = false }: AppProps) {
         </header>
 
         {profileStorageError && <div className="profile-storage-error" role="alert">{profileStorageError}</div>}
+        {remoteError && <div className="notice" role="alert"><span>{remoteError}</span><button onClick={() => setRemoteError('')}><X size={16} /></button></div>}
 
         {selectedSeries ? (
           <section className="page-wrap">
             <SeriesModal
-              series={selectedSeries} sessionId={seriesSessionMap.get(selectedSeries.id)} isFavorite={favoriteSet.has(selectedSeries.id)}
+              series={selectedSeries} sessionId={selectedSeries.sessionId || seriesSessionMap.get(selectedSeries.id)} isFavorite={favoriteSet.has(selectedSeries.id)}
               onToggleFavorite={toggleFavorite} onPlayEpisode={handlePlaySeriesEpisode} onGoToSettings={() => navigateTo('settings')} onClose={() => setSelectedSeries(null)}
             />
           </section>
@@ -586,7 +729,9 @@ export default function App({ legacy = false }: AppProps) {
                   </>
                 )}
                 <SectionHeading title="Adicionados recentemente" subtitle="Conteúdos disponíveis nas suas listas." />
-                {profileItems.length ? <MediaGrid items={profileItems.slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : activeProfile.isKids ? (
+                {profileItems.length || homeItems.length ? <MediaGrid items={[...profileItems, ...homeItems].slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : remoteLoading ? (
+                  <div className="empty-inline" role="status">Carregando itens do catálogo...</div>
+                ) : activeProfile.isKids ? (
                   <div className="empty-inline">Nenhum conteúdo com classificação confiável de até 12 anos foi encontrado. Confira as classificações fornecidas pela sua lista.</div>
                 ) : <EmptyState onAdd={() => navigateTo('settings')} />}
                 {featured && <div className="home-note"><ShieldCheck size={17} /> Suas listas são armazenadas neste dispositivo. O NEXA TV não fornece canais ou conteúdos.</div>}
@@ -620,18 +765,25 @@ export default function App({ legacy = false }: AppProps) {
                 {filtered.length ? (
                   <>
                     <MediaGrid items={visibleItems} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
-                    {visibleCount < filtered.length && (
-                      <button className="load-more-btn" onClick={() => setVisibleCount(n => Math.min(n + pageSize, filtered.length))}>
-                        Carregar mais ({Math.min(pageSize, filtered.length - visibleCount)} de {filtered.length - visibleCount})
+                    {(visibleCount < filtered.length || remoteHasMore) && (
+                      <button className="load-more-btn" disabled={remoteLoading} onClick={() => {
+                        setVisibleCount(n => n + pageSize)
+                        void loadMoreRemote()
+                      }}>
+                        {remoteLoading ? 'Carregando...' : 'Carregar mais'}
                       </button>
                     )}
                   </>
+                ) : remoteLoading ? (
+                  <div className="empty-inline" role="status">Carregando itens do catálogo...</div>
                 ) : (
                   <div className="empty-state">
                     <div className="empty-icon"><Tv /></div>
                     <h3>{activeProfile.isKids ? 'Nenhum conteúdo liberado neste perfil' : 'Nenhum conteúdo encontrado'}</h3>
                     <p>{activeProfile.isKids ? 'O modo Kids mostra somente filmes e séries com classificação indicativa confiável de até 12 anos. Conteúdos sem classificação e canais ao vivo ficam ocultos.' : 'Adicione uma lista IPTV ou ajuste sua busca.'}</p>
-                    {!activeProfile.isKids && <button className="primary-btn" onClick={() => navigateTo('settings')}><Plus size={16} /> Adicionar lista</button>}
+                    {!activeProfile.isKids && (remoteLoading
+                      ? <p>Carregando catálogo Xtream...</p>
+                      : <button className="primary-btn" onClick={() => navigateTo('settings')}><Plus size={16} /> Adicionar lista</button>)}
                   </div>
                 )}
               </section>
@@ -680,7 +832,7 @@ export default function App({ legacy = false }: AppProps) {
                     {playlists.map(p => (
                       <div className="playlist-row" key={p.id}>
                         <div className="playlist-symbol"><ListVideo /></div>
-                        <div className="playlist-info"><b>{p.name}</b><small>{p.items.length} itens · {new Date(p.addedAt).toLocaleDateString('pt-BR')}</small><small className="source-text">{p.source}</small></div>
+                        <div className="playlist-info"><b>{p.name}</b><small>{p.catalogCounts ? p.catalogCounts.live + p.catalogCounts.movie + p.catalogCounts.series : p.items.length} itens · {new Date(p.addedAt).toLocaleDateString('pt-BR')}</small><small className="source-text">{p.source}</small></div>
                         <button className="icon-btn danger" onClick={() => removePlaylist(p.id)} title="Remover lista"><Trash2 size={18} /></button>
                       </div>
                     ))}

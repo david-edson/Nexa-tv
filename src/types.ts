@@ -64,5 +64,7 @@ export type Playlist = {
   source: string
   addedAt: number
   sessionId?: string
+  catalogCounts?: { live: number; movie: number; series: number }
+  catalogCategories?: { live: string[]; movie: string[]; series: string[] }
   items: MediaItem[]
 }
