@@ -42,3 +42,87 @@
 .app-shell--legacy .profile-choice {
   min-height: 145px;
 }
+
+@supports not (display: grid) {
+  .app-shell--legacy .media-grid {
+    display: flex;
+    flex-wrap: wrap;
+    margin: -7px;
+  }
+
+  .app-shell--legacy .media-card {
+    width: calc(25% - 14px);
+    margin: 7px;
+  }
+}
+
+@media (min-width: 1200px) {
+  @supports not (display: grid) {
+    .app-shell--legacy .media-card {
+      width: calc(16.666% - 14px);
+    }
+  }
+}
+
+@media (max-width: 760px) {
+  @supports not (display: grid) {
+    .app-shell--legacy .media-card {
+      width: calc(33.333% - 14px);
+    }
+  }
+}
+
+@media (max-width: 390px) {
+  @supports not (display: grid) {
+    .app-shell--legacy .media-card {
+      width: calc(50% - 14px);
+    }
+  }
+}
+
+@supports not (aspect-ratio: 1 / 1) {
+  .app-shell--legacy .media-poster,
+  .app-shell--legacy .series-poster-box,
+  .app-shell--legacy .episode-thumb {
+    display: block;
+    height: auto;
+  }
+
+  .app-shell--legacy .media-poster::before,
+  .app-shell--legacy .series-poster-box::before,
+  .app-shell--legacy .episode-thumb::before {
+    content: "";
+    display: block;
+  }
+
+  .app-shell--legacy .media-poster::before {
+    padding-top: 135%;
+  }
+
+  .app-shell--legacy .series-poster-box::before {
+    padding-top: 150%;
+  }
+
+  .app-shell--legacy .episode-thumb::before {
+    padding-top: 56.25%;
+  }
+
+  .app-shell--legacy .media-poster > img,
+  .app-shell--legacy .media-poster > .poster-placeholder,
+  .app-shell--legacy .series-poster-box > img,
+  .app-shell--legacy .series-poster-box > .poster-placeholder,
+  .app-shell--legacy .episode-thumb > img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .app-shell--legacy .episode-thumb > svg {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+  }
+}
