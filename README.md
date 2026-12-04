@@ -29,9 +29,9 @@ O comando `start` inicia o backend, que também serve os arquivos de `dist/` e u
 
 ### Compatibilidade com dispositivos antigos
 
-`npm run build:web` gera o site moderno na raiz e as rotas `/tv-legacy/` e `/tv-lite/`, ambas usando a página ultraleve para que TVs antigas não baixem o app React nem seus decodificadores. Ela não usa frameworks, polyfills ou bibliotecas externas: importa listas M3U por arquivo ou endereço, mantém apenas 40 canais na tela por vez e usa o player nativo do dispositivo. A reprodução depende dos formatos e codecs aceitos pela TV.
+`npm run build:web` gera o site moderno na raiz e duas versões completas em `/tv-legacy/` e `/tv-lite/`. Ambas mantêm canais, filmes, séries, perfis, favoritos, listas M3U/Xtream e player; retiram a abertura e animações decorativas. A versão legada inclui polyfills para navegadores mais antigos. A ultraleve usa módulos modernos, sem essa camada de compatibilidade, e é indicada para aparelhos modestos cujo navegador já suporte módulos JavaScript.
 
-Para desenvolvimento local, execute `npm run build:web` e `npm start`; acesse `http://localhost:8787/tv-legacy/` ou `http://localhost:8787/tv-lite/`. As duas rotas usam a mesma edição leve para manter compatibilidade com links antigos.
+Para desenvolvimento local, execute `npm run build:web` e `npm start`; acesse `http://localhost:8787/tv-legacy/` ou `http://localhost:8787/tv-lite/`.
 
 ## Aplicativos para Android, Windows e iOS
 
@@ -70,11 +70,11 @@ A página **Apoiar NEXA TV** está disponível no menu. O botão de contribuiç�
 | Comando | O que faz |
 |---|---|
 | `npm run dev` | Backend (8787) + interface (5173) |
-| `npm run build` | Build do site moderno e das duas rotas leves |
+| `npm run build` | Build do site moderno e das duas versões completas para dispositivos antigos |
 | `npm run build:app` | Checagem de tipos + build moderno usado por Android, iOS e Windows |
-| `npm run build:web` | Build do site moderno + rotas `/tv-legacy/` e `/tv-lite/` |
-| `npm run build:legacy-web` | Só a rota ultraleve compatível `/tv-legacy/` |
-| `npm run build:lite-web` | Gera a página ultraleve em `/tv-lite/` |
+| `npm run build:web` | Build do site moderno + versões completas em `/tv-legacy/` e `/tv-lite/` |
+| `npm run build:legacy-web` | Build completo compatível com navegadores antigos |
+| `npm run build:lite-web` | Build completo sem polyfills para dispositivos modestos mais recentes |
 | `npm run preview` | Backend + build de produção em http://127.0.0.1:4173 |
 | `npm run typecheck` | Só TypeScript |
 | `npm test` | Testes do parser M3U, perfis/Kids e backend (com provedor IPTV simulado) |
@@ -87,8 +87,9 @@ No VS Code há também `.vscode/launch.json` para depurar o backend (F5).
 ```
 server/index.mjs        Backend: Xtream, proxy de mídia (TS/MP4/HLS), proxy de listas M3U
 src/App.tsx             Interface principal (navegação, busca, listas e perfis)
-lite/index.html         Edição ultraleve sem framework ou dependências externas
-scripts/build-lite-web.mjs  Publica a edição leve nas rotas antigas e nova
+src/legacy-main.tsx     Entrada completa compatível com navegadores antigos
+src/lite-main.tsx       Entrada completa otimizada para navegadores modernos
+vite.legacy.config.ts   Build separado das duas versões para dispositivos antigos
 src/components/Player   Player (HLS.js + MPEG-TS.js + nativo) com fallback automático
 src/components/SeriesModal  Temporadas e episódios
 src/components/ProfileSwitcher.tsx  Seletor e gerenciamento de perfis

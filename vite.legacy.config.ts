@@ -6,6 +6,8 @@ import react from '@vitejs/plugin-react'
 import legacy from '@vitejs/plugin-legacy'
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url))
+const route = process.env.NEXA_WEB_ROUTE === 'tv-lite' ? 'tv-lite' : 'tv-legacy'
+const isLite = route === 'tv-lite'
 const legacyLogo = readFileSync(path.resolve(projectRoot, 'public/icons/nexa-tv-horizontal.svg'))
 
 const removeRemoteFontImport = {
@@ -29,17 +31,17 @@ const emitLegacyLogo: Plugin = {
 }
 
 export default defineConfig({
-  root: path.resolve(projectRoot, 'legacy'),
-  base: '/tv-legacy/',
+  root: path.resolve(projectRoot, isLite ? 'lite' : 'legacy'),
+  base: `/${route}/`,
   publicDir: false,
   plugins: [
     react(),
     removeRemoteFontImport,
-    legacy({ targets: ['iOS >= 9', 'Safari >= 9', 'Android >= 5', 'Chrome >= 49'] }),
+    ...(!isLite ? [legacy({ targets: ['iOS >= 9', 'Safari >= 9', 'Android >= 5', 'Chrome >= 49'] })] : []),
     emitLegacyLogo
   ],
   build: {
-    outDir: path.resolve(projectRoot, 'dist/tv-legacy'),
+    outDir: path.resolve(projectRoot, `dist/${route}`),
     emptyOutDir: true
   }
 })

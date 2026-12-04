@@ -8,6 +8,22 @@
   animation: none !important;
   scroll-behavior: auto !important;
   transition: none !important;
+  box-shadow: none !important;
+  filter: none !important;
+}
+
+.app-shell--legacy * {
+  box-shadow: none !important;
+  filter: none !important;
+}
+
+.app-shell--legacy .hero-art,
+.app-shell--legacy .hero-glow {
+  display: none;
+}
+
+.app-shell--legacy .hero {
+  background: #101b2a;
 }
 
 .app-shell--legacy button,

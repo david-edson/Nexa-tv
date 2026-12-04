@@ -83,7 +83,8 @@ export default function App({ legacy = false }: AppProps) {
   const [selectedSeries, setSelectedSeries] = useState<MediaItem | null>(null)
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
-  const [visibleCount, setVisibleCount] = useState(60)
+  const pageSize = legacy ? 24 : 60
+  const [visibleCount, setVisibleCount] = useState(pageSize)
   const [group, setGroup] = useState('Todas')
   const [message, setMessage] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
@@ -200,7 +201,7 @@ export default function App({ legacy = false }: AppProps) {
     }
   }, [profileStore])
 
-  useEffect(() => { setVisibleCount(60) }, [page, deferredQuery, group])
+  useEffect(() => { setVisibleCount(pageSize) }, [page, deferredQuery, group, pageSize])
 
   // Avisos fora da tela "Minhas listas" aparecem como toast e somem sozinhos.
   useEffect(() => {
@@ -620,8 +621,8 @@ export default function App({ legacy = false }: AppProps) {
                   <>
                     <MediaGrid items={visibleItems} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
                     {visibleCount < filtered.length && (
-                      <button className="load-more-btn" onClick={() => setVisibleCount(n => Math.min(n + 60, filtered.length))}>
-                        Carregar mais ({Math.min(60, filtered.length - visibleCount)} de {filtered.length - visibleCount})
+                      <button className="load-more-btn" onClick={() => setVisibleCount(n => Math.min(n + pageSize, filtered.length))}>
+                        Carregar mais ({Math.min(pageSize, filtered.length - visibleCount)} de {filtered.length - visibleCount})
                       </button>
                     )}
                   </>
