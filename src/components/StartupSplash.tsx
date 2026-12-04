@@ -6,14 +6,24 @@ export default function StartupSplash() {
   const [leaving, setLeaving] = useState(false)
   const finishing = useRef(false)
   const hideTimer = useRef<number | null>(null)
+  const fallbackTimer = useRef<number | null>(null)
 
-  useEffect(() => () => {
-    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current)
-  }, [])
+  useEffect(() => {
+    if (!visible) return
+    fallbackTimer.current = window.setTimeout(finishSplash, 12000)
+    return () => {
+      if (fallbackTimer.current !== null) window.clearTimeout(fallbackTimer.current)
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current)
+    }
+  }, [visible])
 
   function finishSplash() {
     if (finishing.current) return
     finishing.current = true
+    if (fallbackTimer.current !== null) {
+      window.clearTimeout(fallbackTimer.current)
+      fallbackTimer.current = null
+    }
     setLeaving(true)
     hideTimer.current = window.setTimeout(() => setVisible(false), 450)
   }
@@ -33,10 +43,16 @@ export default function StartupSplash() {
         playsInline
         preload="auto"
         onCanPlay={event => {
-          void event.currentTarget.play().catch(error => {
+          try {
+            const playback = event.currentTarget.play()
+            void playback?.catch(error => {
+              console.error('Não foi possível iniciar o vídeo de abertura do NEXA TV:', error)
+              finishSplash()
+            })
+          } catch (error) {
             console.error('Não foi possível iniciar o vídeo de abertura do NEXA TV:', error)
             finishSplash()
-          })
+          }
         }}
         onEnded={finishSplash}
         onError={event => {
