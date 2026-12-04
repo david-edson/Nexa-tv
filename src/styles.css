@@ -7,6 +7,10 @@
 .load-more-btn{display:block;margin:28px auto 8px;padding:12px 22px;border:1px solid #24506b;border-radius:9px;background:#102638;color:#54c3ff;font-weight:700;font-size:12px;transition:background .2s,border-color .2s}.load-more-btn:hover{background:#15364d;border-color:#2baef1}
 .xtream-feedback{margin:12px 0 0;padding:10px 12px;border:1px solid;border-radius:8px;font-size:11px;line-height:1.5}.xtream-feedback.info{color:#b6def2;background:#102d3e;border-color:#1b5b7c}.xtream-feedback.success{color:#a5edd0;background:#102d2c;border-color:#1e6b52}.xtream-feedback.warning{color:#ffe0a6;background:#352b19;border-color:#73571d}.xtream-feedback.error{color:#ffd0d0;background:#351b20;border-color:#75404a}
 
+.app-shell--tv .media-grid{grid-template-columns:repeat(auto-fill,minmax(96px,118px));justify-content:start;gap:12px}
+.app-shell--tv .media-card,.app-shell--tv .media-poster{max-width:118px}
+.app-shell--tv .media-meta b,.app-shell--tv .media-meta small{max-width:100px}
+
 /* === MÓDULO DE SÉRIES === */
 .series-view { display: flex; flex-direction: column; gap: 22px; }
 .series-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

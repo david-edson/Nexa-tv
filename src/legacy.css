@@ -80,6 +80,14 @@
   }
 }
 
+@supports not (display: grid) {
+  .app-shell--legacy.app-shell--tv .media-card {
+    flex: 0 0 118px;
+    width: 118px;
+    margin: 7px;
+  }
+}
+
 @supports not (aspect-ratio: 1 / 1) {
   .app-shell--legacy .media-poster,
   .app-shell--legacy .series-poster-box,

@@ -4,6 +4,7 @@ import {
   Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck
 } from 'lucide-react'
 import { groupSeriesItems, parseM3U } from './lib/m3u'
+import { shouldUseTvLayout } from './lib/device'
 import { connectXtream, fetchM3uViaBackend, fetchXtreamCatalogPage, removeXtreamSession } from './lib/xtream'
 import { apiUrl } from './lib/api'
 import { loadPlaylists, newId, savePlaylists } from './lib/storage'
@@ -27,6 +28,22 @@ type ActiveEpisodeContext = {
 }
 
 type AppProps = { legacy?: boolean }
+
+function detectTvLayout(): boolean {
+  const finePointer = typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: fine)').matches
+  return shouldUseTvLayout({
+    userAgent: navigator.userAgent || '',
+    screenWidth: window.screen.width,
+    screenHeight: window.screen.height,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    devicePixelRatio: window.devicePixelRatio || 1,
+    maxTouchPoints: typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : undefined,
+    hasTouchEvent: 'ontouchstart' in window,
+    finePointer
+  })
+}
 
 const nav: { id: Page; label: string; icon: typeof Tv }[] = [
   { id: 'home', label: 'Início', icon: MonitorPlay },
@@ -73,6 +90,7 @@ function readFileAsText(file: File): Promise<string> {
 }
 
 export default function App({ legacy = false }: AppProps) {
+  const [tvLayout, setTvLayout] = useState(detectTvLayout)
   const [page, setPage] = useState<Page>('home')
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [profileStore, setProfileStore] = useState(loadProfileStore)
@@ -100,6 +118,16 @@ export default function App({ legacy = false }: AppProps) {
   const [remoteLoading, setRemoteLoading] = useState(false)
   const [remoteError, setRemoteError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const updateTvLayout = () => setTvLayout(detectTvLayout())
+    window.addEventListener('resize', updateTvLayout)
+    window.addEventListener('orientationchange', updateTvLayout)
+    return () => {
+      window.removeEventListener('resize', updateTvLayout)
+      window.removeEventListener('orientationchange', updateTvLayout)
+    }
+  }, [])
 
   const allItems = useMemo(() => playlists.reduce<MediaItem[]>(
     (items, playlist) => items.concat(groupSeriesItems(playlist.items, playlist.id.slice(0, 8))),
@@ -617,7 +645,7 @@ export default function App({ legacy = false }: AppProps) {
   const featured = profileItems.find(i => i.kind === 'live') || profileItems[0]
 
   return (
-    <div className={`app-shell${legacy ? ' app-shell--legacy' : ''}`}>
+    <div className={`app-shell${legacy ? ' app-shell--legacy' : ''}${tvLayout ? ' app-shell--tv' : ''}`}>
       {!legacy && <StartupSplash />}
       <aside className={`sidebar ${mobileMenu ? 'open' : ''}`}>
         <div className="brand"><img className="brand-logo" src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" /><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)}><X /></button></div>

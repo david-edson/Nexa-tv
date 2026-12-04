@@ -22,11 +22,12 @@
     "server": "node server/index.mjs",
     "vite": "vite --host 127.0.0.1",
     "typecheck": "tsc -b",
-    "test": "npm run test:m3u && npm run test:profiles && npm run test:seek && npm run test:server",
+    "test": "npm run test:m3u && npm run test:profiles && npm run test:seek && npm run test:device && npm run test:server",
     "test:server": "node --test scripts/test-server.mjs",
     "test:m3u": "node --test scripts/test-m3u.mjs",
     "test:profiles": "node --test scripts/test-profiles.mjs",
-    "test:seek": "node --test scripts/test-seek.mjs"
+    "test:seek": "node --test scripts/test-seek.mjs",
+    "test:device": "node --test scripts/test-device.mjs"
   },
   "build": {
     "appId": "com.nexatv.desktop",
