@@ -18,9 +18,9 @@ Abra **http://127.0.0.1:5173** (o Vite sobe a interface e o backend na porta 878
 
 ## Publicar no Render
 
-Configure o serviço Web com o diretório `nexa-tv` como raiz do projeto, se necessário:
+Configure o serviço Web usando a raiz do repositório (deixe **Root Directory** vazio; `package.json` fica na própria raiz):
 
-- **Build Command:** `npm run build:web`
+- **Build Command:** `npm ci && npm run build:web`
 - **Start Command:** `npm start`
 
 O site publicado em HTTPS pode ser instalado como PWA pelo navegador. O app shell e os ícones ficam disponíveis offline; catálogos, autenticação e reprodução continuam dependendo do backend e da internet.
