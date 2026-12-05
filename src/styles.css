@@ -1263,6 +1263,10 @@ body{background:linear-gradient(155deg,#07191d 0%,#0b1426 34%,#17132f 72%,#080b1
 .event-card .secondary-btn{min-height:36px;padding:8px 11px;font-size:11px}
 .event-broadcast-list{display:grid;gap:8px;margin-top:12px;padding-top:11px;border-top:1px solid #ffffff1a;color:#c0cad5;font-size:12px}
 .event-broadcast-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 0}
+.reconnect-notice{align-items:center;gap:16px}
+.reconnect-notice>span{flex:1}
+.reconnect-notice .secondary-btn{flex:0 0 auto;min-height:38px;padding:8px 12px}
+.toast-action{flex:0 0 auto;border:1px solid #ffffff35;border-radius:8px;padding:8px 11px;background:#ffffff12;color:#fff;font-weight:700;white-space:nowrap}
 .discovery-title-card{flex:0 0 165px;min-width:0;padding:8px;background:#ffffff0d;border:1px solid #ffffff14;border-radius:12px;transition:transform .2s,border-color .2s}
 .discovery-title-art{width:100%;aspect-ratio:2/2.8;border:0;border-radius:8px;background:#172332 center/cover no-repeat}
 .discovery-title-card>div{padding:9px 2px 7px}

@@ -40,6 +40,8 @@ type PlaylistRefreshResult = {
   warnings: string[]
   error?: string
   local?: boolean
+  expiredSession?: boolean
+  playlist?: Playlist
 }
 
 type AppProps = { legacy?: boolean }
@@ -220,6 +222,7 @@ export default function App({ legacy = false }: AppProps) {
   const [listName, setListName] = useState('')
   const [m3uUrl, setM3uUrl] = useState('')
   const [xtream, setXtream] = useState({ server: '', username: '', password: '' })
+  const [reconnectXtreamList, setReconnectXtreamList] = useState<Playlist | null>(null)
   const [remoteItems, setRemoteItems] = useState<MediaItem[]>([])
   const [remoteOffsets, setRemoteOffsets] = useState<Record<string, number>>({})
   const [remoteHasMore, setRemoteHasMore] = useState(false)
@@ -672,6 +675,15 @@ export default function App({ legacy = false }: AppProps) {
     })
   }
 
+  function beginXtreamReconnect(playlist: Playlist) {
+    const username = playlist.name.replace(/^.*[—-]\s*/, '').trim()
+    setXtream({ server: playlist.source, username, password: '' })
+    setXtreamFeedback({ type: 'info', text: 'A sessão temporária expirou. Digite a senha do provedor para renovar esta lista; os itens salvos serão mantidos.' })
+    setPage('settings')
+    setMessage('Informe novamente a senha Xtream para reconectar a lista existente.')
+    window.setTimeout(() => document.getElementById('xtream-password-field')?.focus(), 80)
+  }
+
   async function refreshLists() {
     if (refreshingLists) return
     const currentPlaylists = playlistsRef.current
@@ -714,7 +726,7 @@ export default function App({ legacy = false }: AppProps) {
       } catch (error) {
         const detail = error instanceof Error ? error.message : 'Erro inesperado ao atualizar.'
         console.error(`Não foi possível atualizar a lista "${playlist.name}":`, error)
-        return { id: playlist.id, refreshedXtream: false, error: detail, warnings: [] }
+        return { id: playlist.id, refreshedXtream: false, error: detail, warnings: [], expiredSession: Boolean(playlist.sessionId && /sess[aã]o xtream expirada|reconecte a lista em minhas listas/i.test(detail)), playlist }
       }
     }))
 
@@ -733,10 +745,13 @@ export default function App({ legacy = false }: AppProps) {
       const successful = results.filter(result => result.update).length
       const warnings = results.flatMap(result => result.warnings)
       const failures = results.filter(result => result.error)
+      const expiredSessions = failures.filter(result => result.expiredSession)
+      if (expiredSessions.length) setReconnectXtreamList(expiredSessions[0].playlist || null)
       const localLists = results.filter(result => result.local).length
       const summary = [
-        `${successful} lista(s) atualizada(s)`,
-        failures.length ? `${failures.length} falha(s): ${failures.map(result => result.error).join(' · ')}` : '',
+        successful ? `${successful} lista(s) atualizada(s)` : '',
+        expiredSessions.length ? `${expiredSessions.length} conta(s) Xtream precisam de reconexao: ${expiredSessions.map(result => result.playlist?.name || 'lista Xtream').join(', ')}. Informe novamente a senha em Ajustes.` : '',
+        failures.length > expiredSessions.length ? `${failures.length - expiredSessions.length} falha(s): ${failures.filter(result => !result.expiredSession).map(result => result.error).join(' · ')}` : '',
         warnings.length ? `Avisos do provedor: ${warnings.join(' · ')}` : '',
         localLists ? `${localLists} arquivo(s) local(is) precisam ser importados novamente para receber mudanças` : ''
       ].filter(Boolean).join('. ')
@@ -950,6 +965,7 @@ export default function App({ legacy = false }: AppProps) {
       } else {
         addPlaylist(`Xtream — ${xtream.username.trim()}`, xtream.server.trim().replace(/\/$/, ''), catalog.items, catalog.sessionId)
       }
+      setReconnectXtreamList(null)
       const warningText = catalog.warnings?.length ? ` Catálogo parcial: ${catalog.warnings.join('; ')}.` : ''
       setXtreamFeedback({
         type: warningText ? 'warning' : 'success',
@@ -1349,6 +1365,7 @@ export default function App({ legacy = false }: AppProps) {
               <section className="page-wrap">
                 <div className="page-heading"><div><div className="eyebrow">NEXA TV · AJUSTES</div><h1>Ajustes</h1><p>Listas, conteúdo e integrações deste dispositivo.</p></div></div>
                 {message && <div className="notice"><span>{message}</span><button onClick={() => setMessage('')}><X size={16} /></button></div>}
+                {reconnectXtreamList && <div className="notice reconnect-notice" role="alert"><span>A conexão de <b>{reconnectXtreamList.name}</b> expirou no servidor. A lista continua salva. Digite novamente a senha Xtream para recuperar canais, filmes e séries.</span><button className="secondary-btn" onClick={() => beginXtreamReconnect(reconnectXtreamList)}>Reconectar lista</button></div>}
 
                 <SectionHeading title="Listas e conteúdo" subtitle="Conecte fontes que você tem autorização para utilizar." />
                 <button className="addons-entry-card" onClick={() => navigateTo('addons')}>
@@ -1381,7 +1398,7 @@ export default function App({ legacy = false }: AppProps) {
                     <input data-tv-input="true" className="field" value={xtream.server} onChange={e => setXtream({ ...xtream, server: e.target.value })} placeholder="https://servidor.com:8080" />
                     <div className="field-row">
                       <div><label className="field-label">Usuário</label><input data-tv-input="true" className="field" value={xtream.username} onChange={e => setXtream({ ...xtream, username: e.target.value })} placeholder="Usuário" /></div>
-                      <div><label className="field-label">Senha</label><input data-tv-input="true" className="field" type="password" value={xtream.password} onChange={e => setXtream({ ...xtream, password: e.target.value })} placeholder="Senha" /></div>
+                      <div><label className="field-label">Senha</label><input id="xtream-password-field" data-tv-input="true" className="field" type="password" value={xtream.password} onChange={e => setXtream({ ...xtream, password: e.target.value })} placeholder="Senha" /></div>
                     </div>
                     <button className="primary-btn full-btn" onClick={importXtream} disabled={connectingXtream}><Plus size={17} /> {connectingXtream ? 'Conectando e importando...' : 'Conectar Xtream'}</button>
                     {xtreamFeedback && <div className={`xtream-feedback ${xtreamFeedback.type}`} role={xtreamFeedback.type === 'error' ? 'alert' : 'status'} aria-live="polite">{xtreamFeedback.text}</div>}
@@ -1422,7 +1439,7 @@ export default function App({ legacy = false }: AppProps) {
       </main>
 
       {message && page !== 'settings' && (
-        <div className="toast" role="status"><span>{message}</span><button onClick={() => setMessage('')} aria-label="Fechar aviso"><X size={14} /></button></div>
+        <div className="toast" role="status"><span>{message}</span>{reconnectXtreamList && <button className="toast-action" onClick={() => beginXtreamReconnect(reconnectXtreamList)}>Reconectar</button>}<button onClick={() => setMessage('')} aria-label="Fechar aviso"><X size={14} /></button></div>
       )}
 
       <Player
