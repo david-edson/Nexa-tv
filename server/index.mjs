@@ -4,8 +4,10 @@ import zlib from 'node:zlib'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
 import { pipeline } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import ffmpegPath from 'ffmpeg-static'
 
 // ───────────────────────── Configuração ─────────────────────────
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -23,6 +25,8 @@ const LOCAL_APP_ORIGINS = ['https://localhost', 'capacitor://localhost']
 const MAX_API_BYTES = 250 * 1024 * 1024
 const MAX_M3U_BYTES = 150 * 1024 * 1024
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
+const MAX_ACTIVE_TRANSCODES = Math.max(1, Number(process.env.MAX_ACTIVE_TRANSCODES) || 1)
+let activeTranscodes = 0
 const MAX_REDIRECTS = 5
 const VERSION = '2.0.0'
 let discoveryCache = null
@@ -349,6 +353,65 @@ async function streamMedia(req, res, targetUrl, fallbackUrl = null) {
   up.pipe(res)
 }
 
+async function streamTranscodedMedia(req, res, targetUrl) {
+  if (!ffmpegPath || activeTranscodes >= MAX_ACTIVE_TRANSCODES) {
+    return json(req, res, 503, { error: ffmpegPath ? 'O conversor de vídeo está ocupado. Tente novamente em instantes.' : 'Conversão de formato indisponível neste servidor.' })
+  }
+  activeTranscodes++
+  let upstream
+  let transcoder
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    activeTranscodes = Math.max(0, activeTranscodes - 1)
+  }
+  try {
+    upstream = await openUpstream(targetUrl, { timeoutMs: 30000 })
+    const source = upstream.res
+    if ((source.statusCode || 0) >= 400) {
+      source.resume()
+      release()
+      return json(req, res, source.statusCode || 502, { error: `O provedor respondeu HTTP ${source.statusCode || 502} ao abrir o vídeo.` })
+    }
+    transcoder = spawn(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-i', 'pipe:0',
+      '-map', '0:v:0?', '-map', '0:a:0?', '-sn',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '25', '-threads', '1',
+      '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-f', 'mpegts', 'pipe:1'
+    ], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    res.setHeader('content-type', 'video/mp2t')
+    res.setHeader('cache-control', 'no-store')
+    for (const [name, value] of Object.entries(corsHeaders(req))) res.setHeader(name, value)
+    source.on('error', () => transcoder?.kill('SIGKILL'))
+    transcoder.stdin.on('error', () => {})
+    source.pipe(transcoder.stdin)
+    transcoder.stdout.pipe(res)
+    transcoder.once('error', error => {
+      source.destroy()
+      release()
+      if (!res.headersSent) json(req, res, 503, { error: 'Não foi possível iniciar a conversão de vídeo.' })
+      else res.destroy(error)
+    })
+    transcoder.once('close', code => {
+      release()
+      if (code !== 0 && !res.writableEnded) res.destroy()
+    })
+    res.once('close', () => {
+      if (!res.writableFinished) {
+        source.destroy()
+        transcoder?.kill('SIGKILL')
+        release()
+      }
+    })
+  } catch (error) {
+    upstream?.res.destroy()
+    release()
+    if (!res.headersSent) json(req, res, error instanceof ApiError ? error.status : 502, { error: error instanceof Error ? error.message : 'Falha ao abrir o vídeo para conversão.' })
+    else res.destroy()
+  }
+}
+
 // ───────────────────────── Helpers do catálogo ─────────────────────────
 const arr = x => (Array.isArray(x) ? x : [])
 const cleanExt = raw => String(raw || 'mp4').replace(/^\./, '').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'mp4'
@@ -579,7 +642,7 @@ const server = http.createServer(async (req, res) => {
             date: String(event.dateEvent || today), time: String(event.strTime || ''), timestamp: String(event.strTimestamp || ''),
             homeTeam: String(event.strHomeTeam || ''), awayTeam: String(event.strAwayTeam || ''),
             homeBadge: String(event.strHomeTeamBadge || ''), awayBadge: String(event.strAwayTeamBadge || ''),
-            status: String(event.strStatus || ''), sport: String(event.strSport || 'Soccer')
+            status: String(event.strStatus || ''), sport: String(event.strSport || 'Soccer'), broadcastChannels: []
           })) : []
         }).catch(() => [])
       const tmdbToken = process.env.TMDB_ACCESS_TOKEN
@@ -599,7 +662,15 @@ const server = http.createServer(async (req, res) => {
           rating: Number(item.vote_average) || 0, year: String(item.release_date || item.first_air_date || '').slice(0, 4)
         })).filter(item => item.title) : []
       }).catch(() => []) : Promise.resolve([])
-      const [events, trending] = await Promise.all([sportsPromise, trendingPromise])
+      const [scheduledEvents, trending] = await Promise.all([sportsPromise, trendingPromise])
+      const events = await Promise.all(scheduledEvents.map(async (event, index) => {
+        if (index >= 3 || !event.id) return event
+        try {
+          const text = await requestText(`https://www.thesportsdb.com/api/v1/json/123/lookuptv.php?id=${encodeURIComponent(event.id)}`, { timeoutMs: 8000, maxBytes: 256 * 1024 })
+          const channels = JSON.parse(text)?.tvevent
+          return { ...event, broadcastChannels: Array.isArray(channels) ? [...new Set(channels.map(channel => String(channel.strChannel || '').trim()).filter(Boolean))] : [] }
+        } catch { return event }
+      }))
       discoveryCache = { date: today, events, trending, tmdbEnabled: Boolean(tmdbCredential) }
       discoveryCacheAt = Date.now()
       return json(req, res, 200, discoveryCache)
@@ -662,6 +733,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && u.pathname === '/api/proxy/live') {
       const target = u.searchParams.get('url')
       if (!target) return json(req, res, 400, { error: 'URL ausente.' })
+      if (u.searchParams.get('transcode') === '1') return await streamTranscodedMedia(req, res, target)
       return await streamMedia(req, res, target, null)
     }
 
@@ -682,6 +754,7 @@ const server = http.createServer(async (req, res) => {
       if (!session) return json(req, res, 401, { error: 'Sessão Xtream expirada. Conecte novamente em Minhas listas.' })
       const safeExt = (ext || (kind === 'live' ? 'ts' : 'mp4')).toLowerCase()
       const base = `${session.server}/${kind}/${encodeURIComponent(session.username)}/${encodeURIComponent(session.password)}/${id}`
+      if (u.searchParams.get('transcode') === '1' && kind !== 'live') return await streamTranscodedMedia(req, res, `${base}.${safeExt}`)
       if (kind === 'live') {
         const fallbackExt = safeExt === 'm3u8' ? 'ts' : 'm3u8'
         return await streamMedia(req, res, `${base}.${safeExt}`, `${base}.${fallbackExt}`)
@@ -844,10 +917,21 @@ const server = http.createServer(async (req, res) => {
     const catalogMatch = u.pathname.match(/^\/api\/xtream\/catalog\/([a-f0-9]{48})$/)
     if (req.method === 'GET' && catalogMatch) {
       const [, sid] = catalogMatch
-      const cached = xtreamCatalogs.get(sid)
+      let cached = xtreamCatalogs.get(sid)
       if (!cached || Date.now() - cached.createdAt > 30 * 60 * 1000) {
-        xtreamCatalogs.delete(sid)
-        return json(req, res, 410, { error: 'O catálogo expirou. Conecte novamente sua lista Xtream.' })
+        const session = sessions.get(sid)
+        if (!session) return json(req, res, 401, { error: 'Sessão Xtream expirada no servidor. Reconecte a lista em Minhas listas.' })
+        try {
+          const [live, movies, series, liveCats, movieCats, seriesCats] = await Promise.all([
+            xtreamList(session, 'get_live_streams', 'canais ao vivo'), xtreamList(session, 'get_vod_streams', 'filmes'), xtreamList(session, 'get_series', 'séries'),
+            xtreamList(session, 'get_live_categories', 'categorias de canais').catch(() => []), xtreamList(session, 'get_vod_categories', 'categorias de filmes').catch(() => []), xtreamList(session, 'get_series_categories', 'categorias de séries').catch(() => [])
+          ])
+          const catalog = buildXtreamCatalog(sid, live, movies, series, liveCats, movieCats, seriesCats)
+          cached = { items: catalog.items, createdAt: Date.now() }
+          xtreamCatalogs.set(sid, cached)
+        } catch (error) {
+          return json(req, res, error instanceof ApiError ? error.status : 502, { error: `Não foi possível atualizar o catálogo. ${error instanceof Error ? error.message : ''}` })
+        }
       }
       cached.createdAt = Date.now()
 

@@ -44,7 +44,7 @@ type PlaylistRefreshResult = {
 
 type AppProps = { legacy?: boolean }
 type PublicRadioStation = { stationuuid: string; name: string; url_resolved: string; favicon?: string; state?: string; tags?: string }
-type DiscoveryEvent = { id: string; title: string; league: string; date: string; time: string; timestamp: string; homeTeam: string; awayTeam: string; homeBadge: string; awayBadge: string; status: string; sport: string }
+type DiscoveryEvent = { id: string; title: string; league: string; date: string; time: string; timestamp: string; homeTeam: string; awayTeam: string; homeBadge: string; awayBadge: string; status: string; sport: string; broadcastChannels?: string[] }
 type TrendingTitle = { id: string; kind: 'movie' | 'series'; title: string; overview: string; poster: string; backdrop: string; rating: number; year: string }
 type DiscoveryData = { date: string; events: DiscoveryEvent[]; trending: TrendingTitle[]; tmdbEnabled: boolean }
 type SpotlightEntry = { key: string; title: string; badge: string; description: string; image?: string; media?: MediaItem; event?: DiscoveryEvent }
@@ -196,6 +196,7 @@ export default function App({ legacy = false }: AppProps) {
   const [page, setPage] = useState<Page>('home')
   const [selectedMovie, setSelectedMovie] = useState<MediaItem | null>(null)
   const [discovery, setDiscovery] = useState<DiscoveryData | null>(null)
+  const [selectedEventId, setSelectedEventId] = useState('')
   const [spotlightIndex, setSpotlightIndex] = useState(0)
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [profileStore, setProfileStore] = useState(loadProfileStore)
@@ -450,11 +451,11 @@ export default function App({ legacy = false }: AppProps) {
     const needsCatalog = remotePlaylists.length > 0 && page !== 'settings' && page !== 'addons' && page !== 'support' &&
       (page !== 'favorites' || Boolean(ids?.length)) && (page !== 'search' || Boolean(query))
 
-    setRemoteItems([])
-    setRemoteOffsets({})
-    setRemoteHasMore(false)
     setRemoteError('')
     if (!needsCatalog) {
+      setRemoteItems([])
+      setRemoteOffsets({})
+      setRemoteHasMore(false)
       setRemoteLoading(false)
       return () => { active = false }
     }
@@ -1276,16 +1277,18 @@ export default function App({ legacy = false }: AppProps) {
                 {page === 'events' && discovery?.events.length ? <>
                   <SectionHeading title="Jogos de Hoje" subtitle={`${discovery.events.length} partidas · horário de Brasília`} />
                   <div className="event-card-rail">{discovery.events.map(event => {
-                    const related = liveChannels.find(item => {
-                      const text = `${item.name} ${item.group}`.toLocaleLowerCase()
-                      const tokens = [event.homeTeam, event.awayTeam, event.league].flatMap(value => value.toLocaleLowerCase().split(/\s+/)).filter(token => token.length > 4)
-                      return tokens.some(token => text.includes(token))
-                    })
+                    const broadcastChannels = event.broadcastChannels || []
+                    const related = liveChannels.filter(item => broadcastChannels.some(name => `${item.name} ${item.group}`.toLocaleLowerCase().includes(name.toLocaleLowerCase()) || name.toLocaleLowerCase().includes(item.name.toLocaleLowerCase())))
+                    const isSelected = selectedEventId === event.id
                     return <article className="event-card" key={event.id}>
                       <div className="event-card-league"><Trophy size={14} /> {event.league}</div>
                       <div className="event-card-teams">{event.homeBadge && <img src={event.homeBadge} alt="" loading="lazy" />}<b>{event.homeTeam}</b><span>×</span><b>{event.awayTeam}</b>{event.awayBadge && <img src={event.awayBadge} alt="" loading="lazy" />}</div>
                       <div className="event-card-time">{formatMatchTime(event)}</div>
-                      <button className="secondary-btn" onClick={() => related ? handleSelectMedia(related) : openDiscoverySearch(event.homeTeam)}>{related ? `Assistir · ${related.name}` : 'Buscar canal na TV ao vivo'}</button>
+                      <button className="secondary-btn" onClick={() => setSelectedEventId(isSelected ? '' : event.id)}>{isSelected ? 'Ocultar canais' : 'Ver canais da partida'}</button>
+                      {isSelected && <div className="event-broadcast-list">
+                        {broadcastChannels.length > 0 ? <><small>Transmissão informada pela agenda</small>{broadcastChannels.map(channel => <div className="event-broadcast-row" key={channel}><span>{channel}</span>{related.find(item => `${item.name} ${item.group}`.toLocaleLowerCase().includes(channel.toLocaleLowerCase()) || channel.toLocaleLowerCase().includes(item.name.toLocaleLowerCase())) && <button className="secondary-btn" onClick={() => handleSelectMedia(related.find(item => `${item.name} ${item.group}`.toLocaleLowerCase().includes(channel.toLocaleLowerCase()) || channel.toLocaleLowerCase().includes(item.name.toLocaleLowerCase()))!)}>Abrir canal</button>}</div>)}</>
+                          : <><small>A agenda não informou a emissora desta partida. Canais de esporte disponíveis na sua lista:</small>{liveChannels.filter(item => /sport|esporte|futebol|football|premiere|espn|fox|band|globo|dazn/i.test(`${item.name} ${item.group}`)).slice(0, 8).map(item => <div className="event-broadcast-row" key={item.id}><span>{item.name}</span><button className="secondary-btn" onClick={() => handleSelectMedia(item)}>Abrir canal</button></div>)}{!liveChannels.some(item => /sport|esporte|futebol|football|premiere|espn|fox|band|globo|dazn/i.test(`${item.name} ${item.group}`)) && <span>Nenhum canal esportivo encontrado na lista conectada.</span>}</>}
+                      </div>}
                     </article>
                   })}</div>
                 </> : page === 'events' && <div className="catalog-info-note">Não há partidas de futebol retornadas para hoje. A agenda é atualizada automaticamente quando os dados estão disponíveis.</div>}

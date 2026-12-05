@@ -133,6 +133,7 @@ function replaceProxySource(proxyUrl: string, sourceUrl: string): string {
 }
 
 function detectEngine(url: string): Engine {
+  if (new URL(url, window.location.href).searchParams.get('transcode') === '1') return 'mpegts'
   const path = unwrapProxy(url).split('?')[0].toLowerCase()
   if (path.endsWith('.m3u8')) return 'hls'
   if (path.endsWith('.flv') || path.endsWith('.ts')) return 'mpegts'
@@ -154,7 +155,17 @@ function swapLiveFormat(url: string): Attempt | null {
 
 function buildAttempts(item: MediaItem): Attempt[] {
   const primary: Attempt = { url: item.url, engine: detectEngine(item.url) }
-  if (item.kind !== 'live') return [primary]
+  if (item.kind !== 'live') {
+    if (primary.engine === 'hls' || primary.engine === 'mpegts') return [primary]
+    try {
+      const converted = new URL(item.url, window.location.href)
+      if (converted.pathname.startsWith('/api/media/') || converted.pathname === PROXY_PATH) {
+        converted.searchParams.set('transcode', '1')
+        return [primary, { url: item.url.startsWith('/') ? `${converted.pathname}${converted.search}` : converted.toString(), engine: 'mpegts' }]
+      }
+    } catch { /* URL externa sem proxy: mantém reprodução nativa. */ }
+    return [primary]
+  }
   const attempts = [primary]
   const alt = swapLiveFormat(item.url)
   if (alt) attempts.push(alt)
@@ -1219,7 +1230,7 @@ export default function Player({
             isLive
           })
           transport.attachMediaElement(video)
-          transport.on(mpegtsEngine.Events.ERROR, () => fail('Falha ao carregar o canal ao vivo. Verifique se o canal está online no provedor.'))
+          transport.on(mpegtsEngine.Events.ERROR, () => fail(item.kind === 'live' ? 'Falha ao carregar o canal ao vivo. Verifique se o canal está online no provedor.' : 'Falha ao converter ou reproduzir este vídeo. Tente novamente ou escolha outra fonte.'))
           transport.load()
         } else {
           video.src = attempt.url
