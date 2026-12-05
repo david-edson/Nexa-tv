@@ -31,13 +31,20 @@ O comando `start` inicia o backend, que também serve os arquivos de `dist/` e u
 
 ### Compatibilidade com dispositivos antigos
 
-`npm run build:web` gera o site moderno na raiz e duas versões completas em `/tv-legacy/` e `/tv-lite/`. Ambas mantêm canais, filmes, séries, perfis, favoritos, listas M3U/Xtream e player; retiram a abertura e animações decorativas. As conexões Xtream nessas versões carregam o catálogo em páginas para reduzir o uso de memória. A versão legada inclui polyfills para navegadores mais antigos. A ultraleve usa módulos modernos, sem essa camada de compatibilidade, e é indicada para aparelhos modestos cujo navegador já suporte módulos JavaScript.
+`npm run build:web` gera quatro endereços web: a versão completa na raiz, a compatível em `/tv-legacy/`, a ultraleve em `/tv-lite/` e a versão dedicada ao iPad em `/tv-ipad/`. As versões compartilham catálogo e recursos. A versão do iPad é otimizada para uso em paisagem e mostra uma orientação de rotação quando aberta em retrato.
+
+Endereços de produção:
+
+- Completa: https://nexa-tv.onrender.com/
+- Compatível: https://nexa-tv.onrender.com/tv-legacy/
+- Leve: https://nexa-tv.onrender.com/tv-lite/
+- iPad na horizontal: https://nexa-tv.onrender.com/tv-ipad/
 
 Em Android TV, Google TV e TV Boxes Android em modo paisagem, a grade reduz a largura máxima das capas e mostra mais itens por linha sem alterar o layout de celulares.
 
 Na paginação Xtream, o catálogo completo fica temporariamente no backend e as páginas são carregadas conforme a navegação. Se a sessão do serviço reiniciar ou o catálogo ficar inativo por 30 minutos, reconecte a lista para recarregar o catálogo.
 
-Para desenvolvimento local, execute `npm run build:web` e `npm start`; acesse `http://localhost:8787/tv-legacy/` ou `http://localhost:8787/tv-lite/`.
+Para desenvolvimento local, execute `npm run build:web` e `npm start`; acesse `http://localhost:8787/`, `http://localhost:8787/tv-legacy/`, `http://localhost:8787/tv-lite/` ou `http://localhost:8787/tv-ipad/`.
 
 ## Aplicativos para Android, Windows e iOS
 
@@ -78,7 +85,8 @@ A página **Apoiar NEXA TV** está disponível no menu. O botão de contribuiç�
 | `npm run dev` | Backend (8787) + interface (5173) |
 | `npm run build` | Build do site moderno e das duas versões completas para dispositivos antigos |
 | `npm run build:app` | Checagem de tipos + build moderno usado por Android, iOS e Windows |
-| `npm run build:web` | Build do site moderno + versões completas em `/tv-legacy/` e `/tv-lite/` |
+| `npm run build:web` | Build das quatro versões web |
+| `npm run build:ipad-web` | Build do site dedicado ao iPad em `/tv-ipad/` |
 | `npm run build:legacy-web` | Build completo compatível com navegadores antigos |
 | `npm run build:lite-web` | Build completo sem polyfills para dispositivos modestos mais recentes |
 | `npm run preview` | Backend + build de produção em http://127.0.0.1:4173 |
@@ -94,8 +102,9 @@ No VS Code há também `.vscode/launch.json` para depurar o backend (F5).
 server/index.mjs        Backend: Xtream, proxy de mídia (TS/MP4/HLS), proxy de listas M3U
 src/App.tsx             Interface principal (navegação, busca, listas e perfis)
 src/legacy-main.tsx     Entrada completa compatível com navegadores antigos
+src/ipad-main.tsx       Entrada otimizada para iPad na horizontal
 src/lite-main.tsx       Entrada completa otimizada para navegadores modernos
-vite.legacy.config.ts   Build separado das duas versões para dispositivos antigos
+vite.legacy.config.ts   Builds separados das versões web adicionais
 src/components/Player   Player (HLS.js + MPEG-TS.js + nativo) com fallback automático
 src/components/SeriesModal  Temporadas e episódios
 src/components/ProfileSwitcher.tsx  Seletor e gerenciamento de perfis
