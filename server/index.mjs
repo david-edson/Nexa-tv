@@ -164,13 +164,21 @@ function serveStaticFrontend(req, res, pathname) {
   const isAsset = fileToServe.includes(`${path.sep}assets${path.sep}`)
   const cacheControl = isAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
 
-  const stat = fs.statSync(fileToServe)
-  res.writeHead(200, {
-    'content-type': contentType,
-    'content-length': stat.size,
-    'cache-control': cacheControl
+  const supportsGzip = String(req.headers['accept-encoding'] || '').split(',').some(value => {
+    const [coding, ...parameters] = value.trim().toLowerCase().split(';')
+    return coding === 'gzip' && !parameters.some(parameter => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(parameter))
   })
-  fs.createReadStream(fileToServe).pipe(res)
+  const compactWebRoute = /^\/tv-(?:lite|ipad)(?:\/|$)/.test(cleanPath)
+  const compress = supportsGzip && compactWebRoute && ['.js', '.css', '.json', '.svg'].includes(ext)
+  const headers = { 'content-type': contentType, 'cache-control': cacheControl }
+  if (compress) {
+    headers['content-encoding'] = 'gzip'
+    headers.vary = 'Accept-Encoding'
+  } else headers['content-length'] = fs.statSync(fileToServe).size
+  res.writeHead(200, headers)
+  const stream = fs.createReadStream(fileToServe)
+  if (compress) stream.pipe(zlib.createGzip()).pipe(res)
+  else stream.pipe(res)
 }
 
 // ───────────────────────── Cliente HTTP para o provedor ─────────────────────────

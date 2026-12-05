@@ -41,11 +41,12 @@ export default defineConfig({
   plugins: [
     react(),
     removeRemoteFontImport,
-    ...(isLegacy ? [legacy({ targets: ['iOS >= 9', 'Safari >= 9', 'Android >= 5', 'Chrome >= 49'] })] : []),
+    ...(isLegacy || isLite ? [legacy({ targets: ['iOS >= 9', 'Safari >= 9', 'Android >= 5', 'Chrome >= 49'] })] : []),
     emitLegacyLogo
   ],
   build: {
     outDir: path.resolve(projectRoot, `dist/${route}`),
-    emptyOutDir: true
+    emptyOutDir: true,
+    ...(isIpad ? { target: 'safari15', minify: 'esbuild', cssMinify: true, sourcemap: false } : {})
   }
 })

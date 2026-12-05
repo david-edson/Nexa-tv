@@ -1,5 +1,8 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
+import 'abortcontroller-polyfill/dist/abortcontroller-polyfill-only'
+import 'url-polyfill'
+import 'whatwg-fetch'
 import App from './App'
 import './styles.css'
 import './legacy.css'
