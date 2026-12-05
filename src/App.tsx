@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Tv, Film, Clapperboard, Search, Plus, Settings, Heart, Play,
-  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck, RefreshCw
+  Tv, Film, Clapperboard, Search, Plus, Settings, Heart, Play, CalendarDays,
+  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck, RefreshCw, Puzzle
 } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
@@ -20,8 +20,9 @@ import SeriesModal from './components/SeriesModal'
 import StartupSplash from './components/StartupSplash'
 import ProfileSwitcher from './components/ProfileSwitcher'
 import SupportPage from './components/SupportPage'
+import AddonsPage from './components/AddonsPage'
 
-type Page = 'home' | 'live' | 'movies' | 'series' | 'favorites' | 'settings' | 'search' | 'support'
+type Page = 'home' | 'live' | 'events' | 'ondemand' | 'radio' | 'favorites' | 'settings' | 'addons' | 'search' | 'support'
 
 const APP_VERSION = 'v2.0.0'
 
@@ -61,12 +62,16 @@ function detectTvLayout(): boolean {
 const nav: { id: Page; label: string; icon: typeof Tv }[] = [
   { id: 'home', label: 'Início', icon: MonitorPlay },
   { id: 'live', label: 'TV ao vivo', icon: Tv },
-  { id: 'movies', label: 'Filmes', icon: Film },
-  { id: 'series', label: 'Séries', icon: Clapperboard },
+  { id: 'events', label: 'Eventos', icon: CalendarDays },
+  { id: 'ondemand', label: 'On Demand', icon: Film },
   { id: 'favorites', label: 'Favoritos', icon: Heart },
-  { id: 'settings', label: 'Minhas listas', icon: Settings },
+  { id: 'addons', label: 'Addons', icon: Puzzle },
+  { id: 'radio', label: 'Rádios', icon: Radio },
   { id: 'support', label: 'Apoiar NEXA TV', icon: Heart }
 ]
+
+const RADIO_GROUP_RE = /r[aá]dio|radio|fm\b|am\b/i
+const EVENT_GROUP_RE = /esport|sport|futebol|football|basquete|basket|v[oô]lei|luta|combate|eventos?|pay.?per.?view|\bppv\b/i
 
 function extractSessionIdFromPlaylist(playlist?: Playlist): string | undefined {
   if (!playlist) return undefined
@@ -174,6 +179,7 @@ function releaseTvFullscreen(): void {
 
 export default function App({ legacy = false }: AppProps) {
   const [tvLayout, setTvLayout] = useState(detectTvLayout)
+  const [clockTime, setClockTime] = useState(() => new Date())
   const [page, setPage] = useState<Page>('home')
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [profileStore, setProfileStore] = useState(loadProfileStore)
@@ -187,6 +193,7 @@ export default function App({ legacy = false }: AppProps) {
   const pageSize = legacy ? 24 : 60
   const [visibleCount, setVisibleCount] = useState(pageSize)
   const [group, setGroup] = useState('Todas')
+  const [onDemandKind, setOnDemandKind] = useState<'all' | 'movie' | 'series'>('all')
   const [message, setMessage] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [connectingXtream, setConnectingXtream] = useState(false)
@@ -269,6 +276,11 @@ export default function App({ legacy = false }: AppProps) {
       window.removeEventListener('resize', updateTvLayout)
       window.removeEventListener('orientationchange', updateTvLayout)
     }
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTime(new Date()), 30_000)
+    return () => window.clearInterval(timer)
   }, [])
 
   useEffect(() => {
@@ -374,10 +386,11 @@ export default function App({ legacy = false }: AppProps) {
 
   useEffect(() => {
     let active = true
-    const kind = page === 'live' || page === 'movies' || page === 'series' ? page === 'movies' ? 'movie' : page : 'all'
+    const kind = page === 'live' || page === 'events' || page === 'radio' ? 'live'
+      : page === 'ondemand' ? onDemandKind : 'all'
     const ids = page === 'favorites' ? favorites : undefined
     const query = page === 'search' ? deferredQuery.trim() : ''
-    const needsCatalog = remotePlaylists.length > 0 && page !== 'settings' && page !== 'support' &&
+    const needsCatalog = remotePlaylists.length > 0 && page !== 'settings' && page !== 'addons' && page !== 'support' &&
       (page !== 'favorites' || Boolean(ids?.length)) && (page !== 'search' || Boolean(query))
 
     setRemoteItems([])
@@ -398,7 +411,7 @@ export default function App({ legacy = false }: AppProps) {
         offset: 0,
         limit,
         query,
-        group: page === 'live' || page === 'movies' || page === 'series' ? group : undefined,
+        group: page === 'live' || page === 'ondemand' ? group : undefined,
         ids,
         kids: activeProfile.isKids
       })
@@ -430,7 +443,7 @@ export default function App({ legacy = false }: AppProps) {
     })
 
     return () => { active = false }
-  }, [remotePlaylists, page, group, deferredQuery, favorites, activeProfile.isKids, pageSize, remoteRefreshKey])
+  }, [remotePlaylists, page, group, onDemandKind, deferredQuery, favorites, activeProfile.isKids, pageSize, remoteRefreshKey])
 
   useEffect(() => {
     if (!legacy && !tvLayout) return
@@ -522,7 +535,7 @@ export default function App({ legacy = false }: AppProps) {
     }
   }, [profileStore])
 
-  useEffect(() => { setVisibleCount(pageSize) }, [page, deferredQuery, group, pageSize])
+  useEffect(() => { setVisibleCount(pageSize) }, [page, deferredQuery, group, onDemandKind, pageSize])
 
   // Avisos fora da tela "Minhas listas" aparecem como toast e somem sozinhos.
   useEffect(() => {
@@ -534,11 +547,12 @@ export default function App({ legacy = false }: AppProps) {
   const filtered = useMemo(() => {
     let items = [...profileItems, ...remoteItems]
     if (page === 'live') items = items.filter(i => i.kind === 'live')
-    if (page === 'movies') items = items.filter(i => i.kind === 'movie')
-    if (page === 'series') items = items.filter(i => i.kind === 'series')
+    if (page === 'events') items = items.filter(i => i.kind === 'live' && EVENT_GROUP_RE.test(`${i.group} ${i.name}`))
+    if (page === 'radio') items = items.filter(i => i.kind === 'live' && RADIO_GROUP_RE.test(`${i.group} ${i.name}`))
+    if (page === 'ondemand') items = items.filter(i => i.kind !== 'live' && (onDemandKind === 'all' || i.kind === onDemandKind))
     if (page === 'favorites') items = items.filter(i => favoriteSet.has(i.id))
     // page === 'search' busca em todos os tipos
-    if (group !== 'Todas' && (page === 'live' || page === 'movies' || page === 'series')) {
+    if (group !== 'Todas' && (page === 'live' || page === 'ondemand')) {
       items = items.filter(i => i.group === group)
     }
     if (deferredQuery.trim()) {
@@ -546,7 +560,7 @@ export default function App({ legacy = false }: AppProps) {
       items = items.filter(i => i.name.toLocaleLowerCase().includes(q))
     }
     return items
-  }, [profileItems, remoteItems, page, favoriteSet, group, deferredQuery])
+  }, [profileItems, remoteItems, page, favoriteSet, group, deferredQuery, onDemandKind])
 
   const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
   const liveChannels = useMemo(() => {
@@ -559,16 +573,17 @@ export default function App({ legacy = false }: AppProps) {
   }, [profileItems, remoteItems])
 
   const groups = useMemo(() => {
-    const targetKind = page === 'movies' ? 'movie' : page === 'series' ? 'series' : 'live'
+    const targetKind = page === 'ondemand' && onDemandKind === 'series' ? 'series'
+      : page === 'ondemand' && onDemandKind !== 'all' ? 'movie' : 'live'
     const remoteGroups = remotePlaylists.reduce<string[]>(
       (groups, playlist) => groups.concat(playlist.catalogCategories?.[targetKind] || []),
       []
     )
     return ['Todas', ...Array.from(new Set([
-      ...profileItems.filter(i => i.kind === targetKind).map(i => i.group),
+      ...profileItems.filter(i => i.kind === targetKind && (page !== 'ondemand' || onDemandKind !== 'all')).map(i => i.group),
       ...remoteGroups
     ])).sort()]
-  }, [profileItems, remotePlaylists, page])
+  }, [profileItems, remotePlaylists, page, onDemandKind])
 
   const counts = useMemo(() => profileItems.reduce((acc, item) => {
     if (item.kind === 'live') acc.live++
@@ -666,7 +681,8 @@ export default function App({ legacy = false }: AppProps) {
 
   async function loadMoreRemote() {
     if (remoteLoading || !remoteHasMore) return
-    const kind = page === 'live' || page === 'movies' || page === 'series' ? page === 'movies' ? 'movie' : page : 'all'
+    const kind = page === 'live' || page === 'events' || page === 'radio' ? 'live'
+      : page === 'ondemand' ? onDemandKind : 'all'
     const query = page === 'search' ? deferredQuery.trim() : ''
     const ids = page === 'favorites' ? favorites : undefined
     setRemoteLoading(true)
@@ -679,7 +695,7 @@ export default function App({ legacy = false }: AppProps) {
           offset: remoteOffsets[sessionId] || 0,
           limit: pageSize,
           query,
-          group: page === 'live' || page === 'movies' || page === 'series' ? group : undefined,
+          group: page === 'live' || page === 'ondemand' ? group : undefined,
           ids,
           kids: activeProfile.isKids
         })
@@ -762,7 +778,7 @@ export default function App({ legacy = false }: AppProps) {
   function handleSearchChange(value: string) {
     setQuery(value)
     if (selectedSeries) setSelectedSeries(null)
-    if (value.trim() && (page === 'home' || page === 'settings')) setPage('search')
+    if (value.trim() && page !== 'search') setPage('search')
     else if (!value.trim() && page === 'search') setPage('home')
   }
 
@@ -974,42 +990,39 @@ export default function App({ legacy = false }: AppProps) {
     setMobileMenu(false)
   }
 
-  const title = selectedSeries ? selectedSeries.name : page === 'search' ? 'Resultados da busca' : nav.find(n => n.id === page)?.label || 'Início'
+  const title = selectedSeries ? selectedSeries.name : page === 'search' ? 'Resultados da busca' : page === 'settings' ? 'Ajustes' : page === 'addons' ? 'Addons e Debrid' : nav.find(n => n.id === page)?.label || 'Início'
   const featured = profileItems.find(i => i.kind === 'live') || profileItems[0]
 
   return (
     <div className={`app-shell${legacy ? ' app-shell--legacy' : ''}${tvLayout ? ' app-shell--tv' : ''}`}>
       {!legacy && <StartupSplash />}
-      <aside className={`sidebar ${mobileMenu ? 'open' : ''}`}>
-        <div className="brand"><img className="brand-logo" src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" /><button className="mobile-close icon-btn" onClick={() => setMobileMenu(false)}><X /></button></div>
-        <div className="side-caption">MENU PRINCIPAL</div>
-        <nav>
-          {nav.map(item => (
-            <button key={item.id} className={`nav-item ${page === item.id && !selectedSeries ? 'selected' : ''}`} onClick={() => navigateTo(item.id)}>
-              <item.icon size={19} /><span>{item.label}</span>
-              {item.id === 'live' && counts.live > 0 && <small>{counts.live}</small>}
-              {item.id === 'series' && counts.series > 0 && <small>{counts.series}</small>}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="status-card"><span className="status-dot" /><div><b>{playlists.length ? 'Player pronto' : 'Nenhuma lista'}</b><small>{playlists.length} lista(s) conectada(s)</small></div></div>
-          <div className="sidebar-foot">NEXA TV <span>{APP_VERSION}</span></div>
-        </div>
-      </aside>
-
-      {mobileMenu && <button className="scrim" onClick={() => setMobileMenu(false)} aria-label="Fechar menu" />}
-
       <main className="main-content">
         <header className="topbar">
-          <button className="mobile-menu icon-btn" onClick={() => setMobileMenu(true)}><Menu /></button>
-          <div className="breadcrumb">NEXA TV <span>/</span> {selectedSeries ? `Séries / ${selectedSeries.name}` : title}</div>
+          <div className="brand"><img className="brand-logo" src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" /></div>
+          <button className="mobile-menu icon-btn" onClick={() => setMobileMenu(value => !value)} aria-label={mobileMenu ? 'Fechar menu' : 'Abrir menu'}>{mobileMenu ? <X /> : <Menu />}</button>
+          <div className="search-box top-search">
+            <Search size={17} />
+            <input data-tv-input="true" value={query} onChange={e => handleSearchChange(e.target.value)} placeholder="Buscar canais, filmes e séries..." />
+            {query && <button onClick={() => handleSearchChange('')} aria-label="Limpar busca"><X size={14} /></button>}
+          </div>
+          <nav className={`primary-nav${mobileMenu ? ' open' : ''}`} aria-label="Navegação principal">
+            {nav.map(item => (
+              <button key={item.id} className={`nav-item${item.id === 'support' ? ' nav-item--support' : ''} ${page === item.id && !selectedSeries ? 'selected' : ''}`} onClick={() => { navigateTo(item.id); setMobileMenu(false) }}>
+                <item.icon size={18} /><span>{item.id === 'support' ? 'Apoie' : item.id === 'ondemand' ? 'On Demand' : item.label}</span>
+                {item.id === 'live' && counts.live > 0 && <small>{counts.live}</small>}
+              </button>
+            ))}
+          </nav>
           <div className="top-actions">
-            <div className="search-box">
-              <Search size={17} />
-              <input data-tv-input="true" value={query} onChange={e => handleSearchChange(e.target.value)} placeholder="Buscar canais, filmes e séries..." />
-              {query && <button onClick={() => handleSearchChange('')} aria-label="Limpar busca"><X size={14} /></button>}
-            </div>
+            <button
+              className="profile-menu-trigger"
+              onClick={() => setProfileChooserOpen(true)}
+              title={`Perfil: ${activeProfile.name} (trocar)`}
+              aria-label={`Perfil: ${activeProfile.name}. Trocar perfil`}
+            >
+              <span className="profile-menu-avatar">{activeProfile.avatar}</span>
+              <span className="profile-menu-name">{activeProfile.name}</span>
+            </button>
             <button
               className="refresh-list-btn"
               onClick={() => void refreshLists()}
@@ -1021,16 +1034,8 @@ export default function App({ legacy = false }: AppProps) {
               <RefreshCw size={17} className={refreshingLists ? 'spin' : ''} />
               <span>{refreshingLists ? 'Atualizando' : 'Recarregar lista'}</span>
             </button>
-            <button className="add-list-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
-            <button
-              className="profile-menu-trigger"
-              onClick={() => setProfileChooserOpen(true)}
-              title={`Perfil: ${activeProfile.name} (trocar)`}
-              aria-label={`Perfil: ${activeProfile.name}. Trocar perfil`}
-            >
-              <span className="profile-menu-avatar">{activeProfile.avatar}</span>
-              <span className="profile-menu-name">{activeProfile.name}</span>
-            </button>
+            <button className={`settings-menu-trigger${page === 'settings' || page === 'addons' ? ' selected' : ''}`} onClick={() => navigateTo('settings')} aria-label="Ajustes" title="Ajustes"><Settings size={20} /></button>
+            <time className="topbar-clock">{clockTime.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</time>
           </div>
         </header>
 
@@ -1047,17 +1052,17 @@ export default function App({ legacy = false }: AppProps) {
         ) : (
           <>
             {page === 'home' && (
-              <section className="page-wrap">
+              <section className="page-wrap home-page">
                 {activeProfile.isKids && (
                   <div className="kids-safety-note"><ShieldCheck size={16} /> Modo Kids: somente conteúdos com classificação indicativa confiável de até 12 anos.</div>
                 )}
                 <div className="hero">
                   <div className="hero-content">
-                    <div className="eyebrow"><span className="live-dot" /> SUA CENTRAL DE ENTRETENIMENTO</div>
-                    <h1>Seu entretenimento.<br /><em>Suas telas.</em></h1>
-                    <p>Todos os seus canais, filmes e séries em uma experiência única.</p>
+                    <div className="eyebrow"><span className="live-dot" /> NEXA TV · PERFIL {activeProfile.name.toLocaleUpperCase('pt-BR')}</div>
+                    <h1>{clockTime.getHours() < 12 ? 'Bom dia.' : clockTime.getHours() < 18 ? 'Boa tarde.' : 'Boa noite.'}<br /><em>O que vamos assistir?</em></h1>
+                    <p>Canais, filmes e séries das suas listas em uma só tela.</p>
                     <div className="hero-buttons">
-                      <button className="primary-btn" onClick={() => navigateTo(activeProfile.isKids ? 'movies' : 'live')}><Play size={17} fill="currentColor" /> {activeProfile.isKids ? 'Explorar filmes' : 'Explorar canais'}</button>
+                      <button className="primary-btn" onClick={() => { if (activeProfile.isKids) setOnDemandKind('movie'); navigateTo(activeProfile.isKids ? 'ondemand' : 'live') }}><Play size={17} fill="currentColor" /> {activeProfile.isKids ? 'Explorar filmes' : 'Explorar canais'}</button>
                       <button className="secondary-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
                     </div>
                   </div>
@@ -1073,26 +1078,14 @@ export default function App({ legacy = false }: AppProps) {
                   <div className="hero-glow" />
                 </div>
 
-                <div className="stats-grid">
-                  <Stat icon={<Tv />} label="Canais ao vivo" value={counts.live} />
-                  <Stat icon={<Film />} label="Filmes" value={counts.movies} />
-                  <Stat icon={<Clapperboard />} label="Séries" value={counts.series} />
-                  <Stat icon={<ListVideo />} label="Listas conectadas" value={playlists.length} />
-                </div>
-
-                <SectionHeading title="Acesso rápido" subtitle="Continue de onde quiser." />
-                <div className="quick-grid">
-                  {[
-                    ...(!activeProfile.isKids ? [{ label: 'TV ao vivo', desc: 'Explore seus canais', icon: <Tv />, page: 'live' as Page }] : []),
-                    { label: 'Filmes', desc: 'Sua biblioteca de filmes', icon: <Film />, page: 'movies' as Page },
-                    { label: 'Séries', desc: 'Temporadas e episódios', icon: <Clapperboard />, page: 'series' as Page },
-                    { label: 'Favoritos', desc: 'Seus conteúdos salvos', icon: <Heart />, page: 'favorites' as Page }
-                  ].map(x => (
-                    <button className="quick-card" key={x.label} onClick={() => navigateTo(x.page)}>
-                      <span className="quick-icon">{x.icon}</span><span><b>{x.label}</b><small>{x.desc}</small></span><span className="quick-arrow">↗</span>
-                    </button>
-                  ))}
-                </div>
+                {!activeProfile.isKids && (
+                  <>
+                    <SectionHeading title="Ao vivo agora" subtitle={`${counts.live} canais disponíveis`} />
+                    {[...profileItems, ...homeItems].some(item => item.kind === 'live') ? (
+                      <MediaGrid className="home-live-rail" items={[...new Map([...profileItems, ...homeItems].filter(item => item.kind === 'live').map(item => [item.id, item])).values()].slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
+                    ) : <div className="empty-inline">Adicione uma lista para ver seus canais ao vivo.</div>}
+                  </>
+                )}
 
                 {recentItems.length > 0 && (
                   <>
@@ -1100,8 +1093,8 @@ export default function App({ legacy = false }: AppProps) {
                     <MediaGrid items={recentItems.slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
                   </>
                 )}
-                <SectionHeading title="Adicionados recentemente" subtitle="Conteúdos disponíveis nas suas listas." />
-                {profileItems.length || homeItems.length ? <MediaGrid items={[...profileItems, ...homeItems].slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : remoteLoading ? (
+                <SectionHeading title="Em alta nas suas listas" subtitle="Filmes e séries disponíveis para assistir." />
+                {profileItems.length || homeItems.length ? <MediaGrid className="home-demand-rail" items={[...profileItems, ...homeItems].filter(item => item.kind !== 'live').slice(0, 16)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : remoteLoading ? (
                   <div className="empty-inline" role="status">Carregando itens do catálogo...</div>
                 ) : activeProfile.isKids ? (
                   <div className="empty-inline">Nenhum conteúdo com classificação confiável de até 12 anos foi encontrado. Confira as classificações fornecidas pela sua lista.</div>
@@ -1110,23 +1103,34 @@ export default function App({ legacy = false }: AppProps) {
               </section>
             )}
 
-            {page !== 'home' && page !== 'settings' && page !== 'support' && (
+            {page !== 'home' && page !== 'settings' && page !== 'addons' && page !== 'support' && (
               <section className="page-wrap">
                 {activeProfile.isKids && (
                   <div className="kids-safety-note"><ShieldCheck size={16} /> Modo Kids: canais ao vivo e conteúdos sem classificação confiável ficam ocultos.</div>
                 )}
                 <div className="page-heading">
                   <div>
-                    <div className="eyebrow">SUA BIBLIOTECA</div>
+                    <div className="eyebrow">{page === 'events' ? 'ESPORTES E EVENTOS' : page === 'radio' ? 'ÁUDIO AO VIVO' : page === 'ondemand' ? 'FILMES E SÉRIES' : 'SUA BIBLIOTECA'}</div>
                     <h1>{title}</h1>
                     <p>
-                      {page === 'search' ? `Resultados para “${deferredQuery.trim()}” em canais, filmes e séries.` : page === 'live' ? 'Explore seus canais e categorias.' : page === 'series' ? 'Selecione uma série para escolher temporadas e episódios.' : page === 'favorites' ? 'Seus conteúdos favoritos em um só lugar.' : 'Descubra os conteúdos disponíveis nas suas listas.'}
+                      {page === 'search' ? `Resultados para “${deferredQuery.trim()}” em canais, filmes e séries.` : page === 'live' ? 'Explore seus canais e categorias.' : page === 'events' ? 'Canais de esportes e eventos encontrados nas suas listas.' : page === 'radio' ? 'Estações de rádio identificadas nas suas listas.' : page === 'ondemand' ? 'Filmes e séries disponíveis nas suas listas.' : page === 'favorites' ? 'Seus conteúdos favoritos em um só lugar.' : 'Descubra os conteúdos disponíveis nas suas listas.'}
                     </p>
                   </div>
                   <div className="result-count">{filtered.length} conteúdo(s)</div>
                 </div>
 
-                {(page === 'live' || page === 'movies' || page === 'series') && groups.length > 1 && (
+                {page === 'events' && <div className="catalog-info-note">A lista atual não fornece programação EPG. Esta área mostra canais classificados como esportes ou eventos.</div>}
+                {page === 'radio' && <div className="catalog-info-note">As rádios aparecem aqui quando a lista identifica o canal ou categoria com “Rádio”, “Radio”, “FM” ou “AM”.</div>}
+
+                {page === 'ondemand' && (
+                  <div className="category-row demand-kind-row" aria-label="Tipo de conteúdo">
+                    {([{ id: 'all', label: 'Tudo' }, { id: 'movie', label: 'Filmes' }, { id: 'series', label: 'Séries' }] as const).map(option => (
+                      <button key={option.id} className={`category-chip ${onDemandKind === option.id ? 'active' : ''}`} onClick={() => { setOnDemandKind(option.id); setGroup('Todas') }}>{option.label}</button>
+                    ))}
+                  </div>
+                )}
+
+                {(page === 'live' || page === 'ondemand' && onDemandKind !== 'all') && groups.length > 1 && (
                   <div className="category-row">
                     {groups.map(g => (
                       <button key={g} className={`category-chip ${group === g ? 'active' : ''}`} onClick={() => setGroup(g)}>{g}</button>
@@ -1151,8 +1155,8 @@ export default function App({ legacy = false }: AppProps) {
                 ) : (
                   <div className="empty-state">
                     <div className="empty-icon"><Tv /></div>
-                    <h3>{activeProfile.isKids ? 'Nenhum conteúdo liberado neste perfil' : 'Nenhum conteúdo encontrado'}</h3>
-                    <p>{activeProfile.isKids ? 'O modo Kids mostra somente filmes e séries com classificação indicativa confiável de até 12 anos. Conteúdos sem classificação e canais ao vivo ficam ocultos.' : 'Adicione uma lista IPTV ou ajuste sua busca.'}</p>
+                    <h3>{activeProfile.isKids ? 'Nenhum conteúdo liberado neste perfil' : page === 'events' ? 'Nenhum canal de eventos identificado' : page === 'radio' ? 'Nenhuma rádio identificada' : 'Nenhum conteúdo encontrado'}</h3>
+                    <p>{activeProfile.isKids ? 'O modo Kids mostra somente filmes e séries com classificação indicativa confiável de até 12 anos. Conteúdos sem classificação e canais ao vivo ficam ocultos.' : page === 'events' ? 'Confira se sua lista usa categorias como Esportes, Futebol ou Eventos. Programação de partidas exige um guia EPG.' : page === 'radio' ? 'Confira se sua lista identifica as estações como rádio, FM ou AM.' : 'Adicione uma lista IPTV ou ajuste sua busca.'}</p>
                     {!activeProfile.isKids && (remoteLoading
                       ? <p>Carregando catálogo Xtream...</p>
                       : <button className="primary-btn" onClick={() => navigateTo('settings')}><Plus size={16} /> Adicionar lista</button>)}
@@ -1163,8 +1167,15 @@ export default function App({ legacy = false }: AppProps) {
 
             {page === 'settings' && (
               <section className="page-wrap">
-                <div className="page-heading"><div><div className="eyebrow">CONFIGURAÇÃO</div><h1>Minhas listas</h1><p>Conecte listas que você tem autorização para utilizar.</p></div></div>
+                <div className="page-heading"><div><div className="eyebrow">NEXA TV · AJUSTES</div><h1>Ajustes</h1><p>Listas, conteúdo e integrações deste dispositivo.</p></div></div>
                 {message && <div className="notice"><span>{message}</span><button onClick={() => setMessage('')}><X size={16} /></button></div>}
+
+                <SectionHeading title="Listas e conteúdo" subtitle="Conecte fontes que você tem autorização para utilizar." />
+                <button className="addons-entry-card" onClick={() => navigateTo('addons')}>
+                  <span className="settings-icon"><Link2 /></span>
+                  <span><b>Addons Stremio e Debrid</b><small>Gerencie manifestos e credenciais de serviços compatíveis.</small></span>
+                  <span className="quick-arrow">›</span>
+                </button>
 
                 <div className="settings-grid">
                   <div className="settings-card">
@@ -1198,7 +1209,7 @@ export default function App({ legacy = false }: AppProps) {
                   </div>
                 </div>
 
-                <SectionHeading title="Listas conectadas" subtitle={`${playlists.length} lista(s) cadastrada(s)`} />
+                <SectionHeading title="Minhas listas" subtitle={`${playlists.length} lista(s) cadastrada(s)`} />
                 {playlists.length ? (
                   <div className="playlist-list">
                     {playlists.map(p => (
@@ -1212,6 +1223,8 @@ export default function App({ legacy = false }: AppProps) {
                 ) : <div className="empty-inline">Nenhuma lista conectada ainda.</div>}
               </section>
             )}
+
+            {page === 'addons' && <AddonsPage onBack={() => navigateTo('settings')} />}
 
             {page === 'support' && <SupportPage />}
           </>
@@ -1271,9 +1284,9 @@ function EmptyState({ onAdd }: { onAdd: () => void }) {
   return (<div className="empty-state"><div className="empty-icon"><ListVideo /></div><h3>Sua experiência começa aqui</h3><p>Adicione sua primeira lista M3U ou conexão Xtream para carregar seus conteúdos.</p><button className="primary-btn" onClick={onAdd}><Plus size={16} /> Adicionar primeira lista</button></div>)
 }
 
-function MediaGrid({ items, favorites, onSelect, onFavorite }: { items: MediaItem[], favorites: Set<string>, onSelect: (item: MediaItem) => void, onFavorite: (item: MediaItem) => void }) {
+function MediaGrid({ items, favorites, onSelect, onFavorite, className = '' }: { items: MediaItem[], favorites: Set<string>, onSelect: (item: MediaItem) => void, onFavorite: (item: MediaItem) => void, className?: string }) {
   return (
-    <div className="media-grid">
+    <div className={`media-grid ${className}`.trim()}>
       {items.map(item => (
         <article className="media-card" key={item.id}>
           <button className="media-poster" onClick={() => onSelect(item)}>
