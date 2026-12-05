@@ -754,7 +754,7 @@ const server = http.createServer(async (req, res) => {
       if (!session) return json(req, res, 401, { error: 'Sessão Xtream expirada. Conecte novamente em Minhas listas.' })
       const safeExt = (ext || (kind === 'live' ? 'ts' : 'mp4')).toLowerCase()
       const base = `${session.server}/${kind}/${encodeURIComponent(session.username)}/${encodeURIComponent(session.password)}/${id}`
-      if (u.searchParams.get('transcode') === '1' && kind !== 'live') return await streamTranscodedMedia(req, res, `${base}.${safeExt}`)
+      if (u.searchParams.get('transcode') === '1') return await streamTranscodedMedia(req, res, `${base}.${safeExt}`)
       if (kind === 'live') {
         const fallbackExt = safeExt === 'm3u8' ? 'ts' : 'm3u8'
         return await streamMedia(req, res, `${base}.${safeExt}`, `${base}.${fallbackExt}`)

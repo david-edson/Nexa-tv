@@ -155,22 +155,23 @@ function swapLiveFormat(url: string): Attempt | null {
 
 function buildAttempts(item: MediaItem): Attempt[] {
   const primary: Attempt = { url: item.url, engine: detectEngine(item.url) }
-  if (item.kind !== 'live') {
-    if (primary.engine === 'hls' || primary.engine === 'mpegts') return [primary]
+  const attempts = [primary]
+  if (item.kind === 'live') {
+    const alt = swapLiveFormat(item.url)
+    if (alt) attempts.push(alt)
+    const direct = unwrapProxy(item.url)
+    if (direct !== item.url) attempts.push({ url: direct, engine: primary.engine })
+  }
+  const sourcePath = unwrapProxy(item.url).split('?')[0].toLowerCase()
+  if (!/\.m3u8?$/.test(sourcePath)) {
     try {
       const converted = new URL(item.url, window.location.href)
       if (converted.pathname.startsWith('/api/media/') || converted.pathname === PROXY_PATH) {
         converted.searchParams.set('transcode', '1')
-        return [primary, { url: item.url.startsWith('/') ? `${converted.pathname}${converted.search}` : converted.toString(), engine: 'mpegts' }]
+        attempts.push({ url: item.url.startsWith('/') ? `${converted.pathname}${converted.search}` : converted.toString(), engine: 'mpegts' })
       }
-    } catch { /* URL externa sem proxy: mantém reprodução nativa. */ }
-    return [primary]
+    } catch { /* URLs externas sem proxy seguem no motor nativo. */ }
   }
-  const attempts = [primary]
-  const alt = swapLiveFormat(item.url)
-  if (alt) attempts.push(alt)
-  const direct = unwrapProxy(item.url)
-  if (direct !== item.url) attempts.push({ url: direct, engine: primary.engine })
   return attempts
 }
 
