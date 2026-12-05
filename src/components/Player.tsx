@@ -108,6 +108,16 @@ function unwrapProxy(url: string): string {
   }
 }
 
+function isImageSource(url: string): boolean {
+  try {
+    const source = unwrapProxy(url)
+    const pathname = new URL(source, window.location.href).pathname.toLowerCase()
+    return /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/.test(pathname)
+  } catch {
+    return /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)(?:\?|$)/i.test(unwrapProxy(url))
+  }
+}
+
 function isProxyUrl(url: string): boolean {
   try {
     return new URL(url, window.location.href).pathname.endsWith(PROXY_PATH)
@@ -1056,7 +1066,16 @@ export default function Player({
   useEffect(() => {
     const video = videoRef.current
     const attempt = attempts[attemptIndex]
-    if (!video || !item || !attempt) return
+    if (!video || !item) return
+    if (isImageSource(item.url)) {
+      video.pause()
+      video.removeAttribute('src')
+      setLoading(false)
+      setPlaying(false)
+      setError(null)
+      return
+    }
+    if (!attempt) return
 
     let hls: Hls | null = null
     let transport: ReturnType<typeof mpegts.createPlayer> | null = null
@@ -1423,6 +1442,7 @@ export default function Player({
   if (!item) return null
 
   const isLive = item.kind === 'live'
+  const isImage = isImageSource(item.url)
   const showProgress = !isLive && Number.isFinite(duration) && duration > 0
   const bufferedPercent = buffered && buffered.length > 0 && duration > 0
     ? (buffered.end(buffered.length - 1) / duration) * 100
@@ -1517,8 +1537,8 @@ export default function Player({
         </header>
 
         {/* ===== VIDEO AREA ===== */}
-        <div className="video-wrap" onDoubleClick={toggleFullscreen} onTouchEnd={handleVideoTouchEnd}>
-          <video {...videoElementProps} />
+        <div className={`video-wrap${isImage ? ' image-media' : ''}`} onDoubleClick={toggleFullscreen} onTouchEnd={handleVideoTouchEnd}>
+          {isImage ? <img className="player-image" src={item.url} alt={item.name} /> : <video {...videoElementProps} />}
 
           {/* Loading Overlay */}
           {loading && (

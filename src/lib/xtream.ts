@@ -133,7 +133,7 @@ export async function fetchSeriesDetails(
       {
         method: 'GET',
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(45000)
+        signal: AbortSignal.timeout(120000)
       }
     )
   } catch {

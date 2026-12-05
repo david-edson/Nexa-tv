@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Tv, Film, Clapperboard, Search, Plus, Settings, Heart, Play, CalendarDays,
-  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck, RefreshCw, Puzzle
+  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck, RefreshCw, Puzzle, ChevronLeft, ChevronRight, Trophy, Star
 } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
@@ -12,7 +12,7 @@ import { preservePlaylistItemIds } from './lib/playlist-identity'
 import { nearestSpatialIndex, type SpatialDirection } from './lib/spatial-navigation'
 import { apiUrl } from './lib/api'
 import { loadPlaylists, newId, savePlaylists } from './lib/storage'
-import { isKidAppropriate, loadProfileStore, MAX_PROFILES, saveProfileStore } from './lib/profiles'
+import { isAdultContent, isKidAppropriate, loadProfileStore, MAX_PROFILES, saveProfileStore } from './lib/profiles'
 import type { Profile } from './lib/profiles'
 import type { MediaItem, Playlist, SeriesDetails, SeriesEpisode } from './types'
 import Player from './components/Player'
@@ -21,6 +21,7 @@ import StartupSplash from './components/StartupSplash'
 import ProfileSwitcher from './components/ProfileSwitcher'
 import SupportPage from './components/SupportPage'
 import AddonsPage from './components/AddonsPage'
+import MovieDetails from './components/MovieDetails'
 
 type Page = 'home' | 'live' | 'events' | 'ondemand' | 'radio' | 'favorites' | 'settings' | 'addons' | 'search' | 'support'
 
@@ -42,6 +43,11 @@ type PlaylistRefreshResult = {
 }
 
 type AppProps = { legacy?: boolean }
+type PublicRadioStation = { stationuuid: string; name: string; url_resolved: string; favicon?: string; state?: string; tags?: string }
+type DiscoveryEvent = { id: string; title: string; league: string; date: string; time: string; timestamp: string; homeTeam: string; awayTeam: string; homeBadge: string; awayBadge: string; status: string; sport: string }
+type TrendingTitle = { id: string; kind: 'movie' | 'series'; title: string; overview: string; poster: string; backdrop: string; rating: number; year: string }
+type DiscoveryData = { date: string; events: DiscoveryEvent[]; trending: TrendingTitle[]; tmdbEnabled: boolean }
+type SpotlightEntry = { key: string; title: string; badge: string; description: string; image?: string; media?: MediaItem; event?: DiscoveryEvent }
 
 function detectTvLayout(): boolean {
   const finePointer = typeof window.matchMedia === 'function' &&
@@ -57,6 +63,13 @@ function detectTvLayout(): boolean {
     hasTouchEvent: 'ontouchstart' in window,
     finePointer
   })
+}
+
+function formatMatchTime(event: DiscoveryEvent): string {
+  if (event.timestamp && !Number.isNaN(Date.parse(event.timestamp))) {
+    return new Date(event.timestamp).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' })
+  }
+  return event.time ? `${event.time.slice(0, 5)} (horário local)` : 'Horário a confirmar'
 }
 
 const nav: { id: Page; label: string; icon: typeof Tv }[] = [
@@ -181,6 +194,9 @@ export default function App({ legacy = false }: AppProps) {
   const [tvLayout, setTvLayout] = useState(detectTvLayout)
   const [clockTime, setClockTime] = useState(() => new Date())
   const [page, setPage] = useState<Page>('home')
+  const [selectedMovie, setSelectedMovie] = useState<MediaItem | null>(null)
+  const [discovery, setDiscovery] = useState<DiscoveryData | null>(null)
+  const [spotlightIndex, setSpotlightIndex] = useState(0)
   const [playlists, setPlaylists] = useState<Playlist[]>([])
   const [profileStore, setProfileStore] = useState(loadProfileStore)
   const [profileChooserOpen, setProfileChooserOpen] = useState(profileStore.askOnStartup)
@@ -196,6 +212,7 @@ export default function App({ legacy = false }: AppProps) {
   const [onDemandKind, setOnDemandKind] = useState<'all' | 'movie' | 'series'>('all')
   const [message, setMessage] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [connectingXtream, setConnectingXtream] = useState(false)
   const [xtreamFeedback, setXtreamFeedback] = useState<{ type: 'info' | 'success' | 'warning' | 'error'; text: string } | null>(null)
   const [importingUrl, setImportingUrl] = useState(false)
@@ -207,15 +224,51 @@ export default function App({ legacy = false }: AppProps) {
   const [remoteHasMore, setRemoteHasMore] = useState(false)
   const [remoteLoading, setRemoteLoading] = useState(false)
   const [remoteError, setRemoteError] = useState('')
+  const [publicRadioStations, setPublicRadioStations] = useState<PublicRadioStation[]>([])
+  const [publicRadioLoading, setPublicRadioLoading] = useState(false)
+  const [publicRadioError, setPublicRadioError] = useState('')
   const [refreshingLists, setRefreshingLists] = useState(false)
   const [remoteRefreshKey, setRemoteRefreshKey] = useState(0)
   const fileRef = useRef<HTMLInputElement>(null)
+  const topSearchRef = useRef<HTMLInputElement>(null)
   const playlistsRef = useRef(playlists)
   const appBackHandlerRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     playlistsRef.current = playlists
   }, [playlists])
+
+  useEffect(() => {
+    if (page !== 'home' && page !== 'events') return
+    let cancelled = false
+    const loadDiscovery = () => fetch(apiUrl('/api/discovery/today'))
+      .then(response => response.ok ? response.json() : null)
+      .then(data => { if (!cancelled && data) setDiscovery(data as DiscoveryData) })
+      .catch(() => {})
+    void loadDiscovery()
+    const timer = window.setInterval(loadDiscovery, 15 * 60 * 1000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [page])
+
+  useEffect(() => {
+    if (page !== 'radio') return
+    let cancelled = false
+    setPublicRadioLoading(true)
+    setPublicRadioError('')
+    fetch(apiUrl('/api/radio/stations'))
+      .then(async response => {
+        if (!response.ok) throw new Error('Não foi possível carregar as rádios públicas agora.')
+        return response.json()
+      })
+      .then(data => {
+        if (!cancelled) setPublicRadioStations(Array.isArray(data?.stations) ? data.stations : [])
+      })
+      .catch(error => {
+        if (!cancelled) setPublicRadioError(error instanceof Error ? error.message : 'Não foi possível carregar as rádios públicas agora.')
+      })
+      .finally(() => { if (!cancelled) setPublicRadioLoading(false) })
+    return () => { cancelled = true }
+  }, [page])
 
   useEffect(() => {
     appBackHandlerRef.current = () => {
@@ -236,6 +289,10 @@ export default function App({ legacy = false }: AppProps) {
         setSelectedSeries(null)
         return
       }
+      if (selectedMovie) {
+        setSelectedMovie(null)
+        return
+      }
       if (mobileMenu) {
         setMobileMenu(false)
         return
@@ -246,7 +303,7 @@ export default function App({ legacy = false }: AppProps) {
       }
       void CapacitorApp.exitApp().catch(error => console.error('Não foi possível fechar o aplicativo:', error))
     }
-  }, [active, profileChooserOpen, selectedSeries, mobileMenu, page, tvLayout])
+  }, [active, profileChooserOpen, selectedSeries, selectedMovie, mobileMenu, page, tvLayout])
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
@@ -544,11 +601,20 @@ export default function App({ legacy = false }: AppProps) {
     return () => clearTimeout(timer)
   }, [message, page])
 
+  const publicRadioItems = useMemo<MediaItem[]>(() => publicRadioStations.map(station => ({
+    id: `radio-browser:${station.stationuuid}`,
+    name: station.name,
+    url: station.url_resolved,
+    group: ['Brasil', station.state, station.tags?.split(',').slice(0, 2).join(' · ')].filter(Boolean).join(' · '),
+    logo: station.favicon || undefined,
+    kind: 'live'
+  })), [publicRadioStations])
+
   const filtered = useMemo(() => {
-    let items = [...profileItems, ...remoteItems]
+    let items = [...profileItems, ...remoteItems, ...(page === 'radio' ? publicRadioItems : [])]
     if (page === 'live') items = items.filter(i => i.kind === 'live')
     if (page === 'events') items = items.filter(i => i.kind === 'live' && EVENT_GROUP_RE.test(`${i.group} ${i.name}`))
-    if (page === 'radio') items = items.filter(i => i.kind === 'live' && RADIO_GROUP_RE.test(`${i.group} ${i.name}`))
+    if (page === 'radio') items = items.filter(i => i.id.startsWith('radio-browser:') || i.kind === 'live' && RADIO_GROUP_RE.test(`${i.group} ${i.name}`))
     if (page === 'ondemand') items = items.filter(i => i.kind !== 'live' && (onDemandKind === 'all' || i.kind === onDemandKind))
     if (page === 'favorites') items = items.filter(i => favoriteSet.has(i.id))
     // page === 'search' busca em todos os tipos
@@ -560,7 +626,7 @@ export default function App({ legacy = false }: AppProps) {
       items = items.filter(i => i.name.toLocaleLowerCase().includes(q))
     }
     return items
-  }, [profileItems, remoteItems, page, favoriteSet, group, deferredQuery, onDemandKind])
+  }, [profileItems, remoteItems, publicRadioItems, page, favoriteSet, group, deferredQuery, onDemandKind])
 
   const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
   const liveChannels = useMemo(() => {
@@ -581,9 +647,9 @@ export default function App({ legacy = false }: AppProps) {
     )
     return ['Todas', ...Array.from(new Set([
       ...profileItems.filter(i => i.kind === targetKind && (page !== 'ondemand' || onDemandKind !== 'all')).map(i => i.group),
-      ...remoteGroups
+      ...remoteGroups.filter(group => !activeProfile?.isKids || !isAdultContent({ name: '', group }))
     ])).sort()]
-  }, [profileItems, remotePlaylists, page, onDemandKind])
+  }, [profileItems, remotePlaylists, page, onDemandKind, activeProfile?.isKids])
 
   const counts = useMemo(() => profileItems.reduce((acc, item) => {
     if (item.kind === 'live') acc.live++
@@ -778,6 +844,7 @@ export default function App({ legacy = false }: AppProps) {
   function handleSearchChange(value: string) {
     setQuery(value)
     if (selectedSeries) setSelectedSeries(null)
+    if (selectedMovie) setSelectedMovie(null)
     if (value.trim() && page !== 'search') setPage('search')
     else if (!value.trim() && page === 'search') setPage('home')
   }
@@ -909,6 +976,10 @@ export default function App({ legacy = false }: AppProps) {
 
   function handleSelectMedia(item: MediaItem) {
     recordRecent(item.id)
+    if (item.id.startsWith('radio-browser:')) {
+      const stationId = item.id.slice('radio-browser:'.length)
+      void fetch(apiUrl(`/api/radio/click/${stationId}`)).catch(() => {})
+    }
     if (item.kind === 'series') {
       if (item.embeddedSeries || item.streamId) { setSelectedSeries(item); return }
       if (item.url) {
@@ -917,6 +988,10 @@ export default function App({ legacy = false }: AppProps) {
         setActive(buildPlayableItem(item))
         return
       }
+    }
+    if (item.kind === 'movie') {
+      setSelectedMovie(item)
+      return
     }
     setEpisodeContext(null)
     if (tvLayout) requestTvFullscreen()
@@ -987,11 +1062,44 @@ export default function App({ legacy = false }: AppProps) {
     setPage(target)
     setGroup('Todas')
     setSelectedSeries(null)
+    setSelectedMovie(null)
     setMobileMenu(false)
+    setMobileSearchOpen(false)
   }
 
-  const title = selectedSeries ? selectedSeries.name : page === 'search' ? 'Resultados da busca' : page === 'settings' ? 'Ajustes' : page === 'addons' ? 'Addons e Debrid' : nav.find(n => n.id === page)?.label || 'Início'
+  const title = selectedSeries ? selectedSeries.name : selectedMovie ? selectedMovie.name : page === 'search' ? 'Resultados da busca' : page === 'settings' ? 'Ajustes' : page === 'addons' ? 'Addons e Debrid' : nav.find(n => n.id === page)?.label || 'Início'
   const featured = profileItems.find(i => i.kind === 'live') || profileItems[0]
+  const catalogTitles = useMemo(() => [...profileItems, ...homeItems], [profileItems, homeItems])
+  const spotlightEntries = useMemo<SpotlightEntry[]>(() => {
+    const byTitle = (name: string, kind: 'movie' | 'series') => catalogTitles.find(item => item.kind === kind && (item.name.toLocaleLowerCase().includes(name.toLocaleLowerCase()) || name.toLocaleLowerCase().includes(item.name.toLocaleLowerCase())))
+    const movieTrend = activeProfile?.isKids ? undefined : discovery?.trending.find(item => item.kind === 'movie')
+    const seriesTrend = activeProfile?.isKids ? undefined : discovery?.trending.find(item => item.kind === 'series')
+    const fallbackMovie = catalogTitles.find(item => item.kind === 'movie')
+    const fallbackSeries = catalogTitles.find(item => item.kind === 'series')
+    const event = discovery?.events[0]
+    const entries: SpotlightEntry[] = []
+    if (movieTrend || fallbackMovie) entries.push({ key: 'movie', title: movieTrend?.title || fallbackMovie!.name, badge: 'FILMES EM ALTA', description: movieTrend?.overview || fallbackMovie?.plot || 'Descubra este título nas suas listas.', image: movieTrend?.backdrop || movieTrend?.poster || fallbackMovie?.backdrop || fallbackMovie?.logo, media: byTitle(movieTrend?.title || fallbackMovie!.name, 'movie') || fallbackMovie })
+    if (seriesTrend || fallbackSeries) entries.push({ key: 'series', title: seriesTrend?.title || fallbackSeries!.name, badge: 'SÉRIES DO MOMENTO', description: seriesTrend?.overview || fallbackSeries?.plot || 'Continue sua próxima série nas suas listas.', image: seriesTrend?.backdrop || seriesTrend?.poster || fallbackSeries?.backdrop || fallbackSeries?.logo, media: byTitle(seriesTrend?.title || fallbackSeries!.name, 'series') || fallbackSeries })
+    if (event) entries.push({ key: `event-${event.id}`, title: `${event.homeTeam} x ${event.awayTeam}`, badge: 'AO VIVO · ESPORTE', description: `${event.league} · ${formatMatchTime(event)}`, image: '', event })
+    else entries.push({ key: 'football', title: 'Jogos de futebol de hoje', badge: 'AO VIVO · ESPORTE', description: 'Confira a agenda de futebol e encontre os canais disponíveis.', image: featured?.logo, event: undefined })
+    return entries
+  }, [catalogTitles, discovery, featured, activeProfile?.isKids])
+
+  useEffect(() => {
+    if (page !== 'home' || spotlightEntries.length < 2) return
+    const timer = window.setInterval(() => setSpotlightIndex(index => (index + 1) % spotlightEntries.length), 8000)
+    return () => window.clearInterval(timer)
+  }, [page, spotlightEntries.length])
+  useEffect(() => { setSpotlightIndex(index => spotlightEntries.length ? index % spotlightEntries.length : 0) }, [spotlightEntries.length])
+  const activeSpotlight = spotlightEntries[spotlightIndex]
+
+  function openDiscoverySearch(value: string) {
+    setSelectedMovie(null)
+    setSelectedSeries(null)
+    setQuery(value)
+    setPage('search')
+    setMobileSearchOpen(false)
+  }
 
   return (
     <div className={`app-shell${legacy ? ' app-shell--legacy' : ''}${tvLayout ? ' app-shell--tv' : ''}`}>
@@ -1000,14 +1108,19 @@ export default function App({ legacy = false }: AppProps) {
         <header className="topbar">
           <div className="brand"><img className="brand-logo" src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" /></div>
           <button className="mobile-menu icon-btn" onClick={() => setMobileMenu(value => !value)} aria-label={mobileMenu ? 'Fechar menu' : 'Abrir menu'}>{mobileMenu ? <X /> : <Menu />}</button>
-          <div className="search-box top-search">
-            <Search size={17} />
-            <input data-tv-input="true" value={query} onChange={e => handleSearchChange(e.target.value)} placeholder="Buscar canais, filmes e séries..." />
+          <div className={`search-box top-search${mobileSearchOpen ? ' mobile-search-expanded' : ''}`}>
+            <Search size={17} className="desktop-search-icon" />
+            <button className="mobile-search-toggle" aria-label={mobileSearchOpen ? 'Fechar busca' : 'Abrir busca'} onClick={() => {
+              const open = !mobileSearchOpen
+              setMobileSearchOpen(open)
+              if (open) window.setTimeout(() => topSearchRef.current?.focus(), 0)
+            }}><Search size={19} /></button>
+            <input ref={topSearchRef} data-tv-input="true" value={query} onChange={e => handleSearchChange(e.target.value)} placeholder="Buscar canais, filmes e séries..." />
             {query && <button onClick={() => handleSearchChange('')} aria-label="Limpar busca"><X size={14} /></button>}
           </div>
           <nav className={`primary-nav${mobileMenu ? ' open' : ''}`} aria-label="Navegação principal">
             {nav.map(item => (
-              <button key={item.id} className={`nav-item${item.id === 'support' ? ' nav-item--support' : ''} ${page === item.id && !selectedSeries ? 'selected' : ''}`} onClick={() => { navigateTo(item.id); setMobileMenu(false) }}>
+              <button key={item.id} className={`nav-item${item.id === 'support' ? ' nav-item--support' : ''} ${page === item.id && !selectedSeries ? 'selected' : ''}`} onClick={() => { navigateTo(item.id); setMobileMenu(false) }} title={item.id === 'support' ? 'Apoie o NEXA TV' : item.label} aria-label={item.id === 'support' ? 'Apoie o NEXA TV' : item.label}>
                 <item.icon size={18} /><span>{item.id === 'support' ? 'Apoie' : item.id === 'ondemand' ? 'On Demand' : item.label}</span>
                 {item.id === 'live' && counts.live > 0 && <small>{counts.live}</small>}
               </button>
@@ -1042,7 +1155,16 @@ export default function App({ legacy = false }: AppProps) {
         {profileStorageError && <div className="profile-storage-error" role="alert">{profileStorageError}</div>}
         {remoteError && <div className="notice" role="alert"><span>{remoteError}</span><button onClick={() => setRemoteError('')}><X size={16} /></button></div>}
 
-        {selectedSeries ? (
+        {selectedMovie ? (
+          <section className="page-wrap movie-details-wrap">
+            <MovieDetails movie={selectedMovie} isFavorite={favoriteSet.has(selectedMovie.id)} onFavorite={toggleFavorite} onClose={() => setSelectedMovie(null)} onPlay={() => {
+              const movie = selectedMovie
+              setSelectedMovie(null)
+              if (tvLayout) requestTvFullscreen()
+              setActive(buildPlayableItem(movie))
+            }} />
+          </section>
+        ) : selectedSeries ? (
           <section className="page-wrap">
             <SeriesModal
               series={selectedSeries} sessionId={selectedSeries.sessionId || seriesSessionMap.get(selectedSeries.id)} isFavorite={favoriteSet.has(selectedSeries.id)}
@@ -1056,27 +1178,35 @@ export default function App({ legacy = false }: AppProps) {
                 {activeProfile.isKids && (
                   <div className="kids-safety-note"><ShieldCheck size={16} /> Modo Kids: somente conteúdos com classificação indicativa confiável de até 12 anos.</div>
                 )}
-                <div className="hero">
+                <div className="hero spotlight-hero" style={activeSpotlight?.image ? { backgroundImage: `linear-gradient(90deg,#07131cee 0%,#09121dcc 45%,#0a111b55 100%),url("${activeSpotlight.image}")` } : undefined}>
                   <div className="hero-content">
-                    <div className="eyebrow"><span className="live-dot" /> NEXA TV · PERFIL {activeProfile.name.toLocaleUpperCase('pt-BR')}</div>
-                    <h1>{clockTime.getHours() < 12 ? 'Bom dia.' : clockTime.getHours() < 18 ? 'Boa tarde.' : 'Boa noite.'}<br /><em>O que vamos assistir?</em></h1>
-                    <p>Canais, filmes e séries das suas listas em uma só tela.</p>
+                    <div className="eyebrow"><span className={activeSpotlight?.key.startsWith('event') || activeSpotlight?.key === 'football' ? 'live-dot' : ''} /> {activeSpotlight?.badge || `NEXA TV · PERFIL ${activeProfile.name.toLocaleUpperCase('pt-BR')}`}</div>
+                    <h1>{activeSpotlight?.title || 'O que vamos assistir?'}<br /><em>{activeSpotlight?.key === 'movie' ? 'Filmes em alta' : activeSpotlight?.key === 'series' ? 'Séries populares' : 'Acompanhe ao vivo'}</em></h1>
+                    <p>{activeSpotlight?.description || 'Filmes, séries e canais das suas listas.'}</p>
                     <div className="hero-buttons">
-                      <button className="primary-btn" onClick={() => { if (activeProfile.isKids) setOnDemandKind('movie'); navigateTo(activeProfile.isKids ? 'ondemand' : 'live') }}><Play size={17} fill="currentColor" /> {activeProfile.isKids ? 'Explorar filmes' : 'Explorar canais'}</button>
-                      <button className="secondary-btn" onClick={() => navigateTo('settings')}><Plus size={17} /> Adicionar lista</button>
+                      <button className="primary-btn" onClick={() => activeSpotlight?.media ? handleSelectMedia(activeSpotlight.media) : activeSpotlight?.event ? openDiscoverySearch(activeSpotlight.event.homeTeam) : activeSpotlight?.key === 'movie' || activeSpotlight?.key === 'series' ? openDiscoverySearch(activeSpotlight.title) : navigateTo('events')}><Play size={17} fill="currentColor" /> {activeSpotlight?.media ? activeSpotlight.media.kind === 'movie' ? 'Ver detalhes' : 'Abrir série' : activeSpotlight?.event ? 'Buscar canal' : activeSpotlight?.key === 'movie' || activeSpotlight?.key === 'series' ? 'Buscar no catálogo' : 'Ver eventos'}</button>
+                      <button className="secondary-btn" onClick={() => navigateTo(activeSpotlight?.key.startsWith('event') || activeSpotlight?.key === 'football' ? 'events' : 'ondemand')}><Film size={17} /> Explorar catálogo</button>
                     </div>
                   </div>
-                  <div className="hero-art">
-                    <div className="orb orb-one" /><div className="orb orb-two" />
-                    <div className="screen-card">
-                      <div className="screen-top"><span /> <span /> <span /></div>
-                      <div className="screen-image"><Tv size={54} /><b>NEXA<span>TV</span></b></div>
-                      <div className="screen-lines"><i /><i /><i /></div>
-                    </div>
-                    <div className="floating-tag"><Radio size={15} /> AO VIVO</div>
+                  <div className="spotlight-controls">
+                    <button className="spotlight-arrow" aria-label="Destaque anterior" onClick={() => setSpotlightIndex(index => (index - 1 + spotlightEntries.length) % spotlightEntries.length)}><ChevronLeft /></button>
+                    <div className="spotlight-dots">{spotlightEntries.map((entry, index) => <button key={entry.key} aria-label={`Destaque ${index + 1}: ${entry.title}`} aria-current={index === spotlightIndex} className={index === spotlightIndex ? 'active' : ''} onClick={() => setSpotlightIndex(index)} />)}</div>
+                    <button className="spotlight-arrow" aria-label="Próximo destaque" onClick={() => setSpotlightIndex(index => (index + 1) % spotlightEntries.length)}><ChevronRight /></button>
                   </div>
-                  <div className="hero-glow" />
                 </div>
+
+                {discovery?.events.length ? <>
+                  <SectionHeading title="Jogos de Hoje" subtitle={`${discovery.events.length} partida(s) · horários de Brasília`} />
+                  <div className="event-card-rail">{discovery.events.slice(0, 8).map(event => {
+                    const related = profileItems.find(item => item.kind === 'live' && `${item.name} ${item.group}`.toLocaleLowerCase().includes(event.league.toLocaleLowerCase().split(' ')[0]))
+                    return <article className="event-card" key={event.id}>
+                      <div className="event-card-league"><Trophy size={14} /> {event.league}</div>
+                      <div className="event-card-teams">{event.homeBadge && <img src={event.homeBadge} alt="" loading="lazy" />}<b>{event.homeTeam}</b><span>×</span><b>{event.awayTeam}</b>{event.awayBadge && <img src={event.awayBadge} alt="" loading="lazy" />}</div>
+                      <div className="event-card-time">{formatMatchTime(event)}</div>
+                      <button className="secondary-btn" onClick={() => related ? handleSelectMedia(related) : openDiscoverySearch(event.homeTeam)}>{related ? 'Assistir no canal' : 'Buscar na TV ao vivo'}</button>
+                    </article>
+                  })}</div>
+                </> : null}
 
                 {!activeProfile.isKids && (
                   <>
@@ -1093,12 +1223,16 @@ export default function App({ legacy = false }: AppProps) {
                     <MediaGrid items={recentItems.slice(0, 12)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
                   </>
                 )}
-                <SectionHeading title="Em alta nas suas listas" subtitle="Filmes e séries disponíveis para assistir." />
-                {profileItems.length || homeItems.length ? <MediaGrid className="home-demand-rail" items={[...profileItems, ...homeItems].filter(item => item.kind !== 'live').slice(0, 16)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : remoteLoading ? (
+                <SectionHeading title="Filmes em Destaque" subtitle="Filmes das suas listas e tendências da semana." />
+                {[...new Map(catalogTitles.filter(item => item.kind === 'movie').map(item => [item.id, item])).values()].length ? <MediaGrid className="home-demand-rail" items={[...new Map(catalogTitles.filter(item => item.kind === 'movie').map(item => [item.id, item])).values()].slice(0, 16)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : remoteLoading ? (
                   <div className="empty-inline" role="status">Carregando itens do catálogo...</div>
                 ) : activeProfile.isKids ? (
                   <div className="empty-inline">Nenhum conteúdo com classificação confiável de até 12 anos foi encontrado. Confira as classificações fornecidas pela sua lista.</div>
                 ) : <EmptyState onAdd={() => navigateTo('settings')} />}
+                {!activeProfile.isKids && <>
+                  <SectionHeading title="Séries Populares" subtitle="Continue de onde parou ou descubra uma nova série." />
+                  {[...new Map(catalogTitles.filter(item => item.kind === 'series').map(item => [item.id, item])).values()].length ? <MediaGrid className="home-demand-rail" items={[...new Map(catalogTitles.filter(item => item.kind === 'series').map(item => [item.id, item])).values()].slice(0, 16)} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} /> : <div className="empty-inline">Suas listas ainda não têm séries disponíveis.</div>}
+                </>}
                 {featured && <div className="home-note"><ShieldCheck size={17} /> Suas listas são armazenadas neste dispositivo. O NEXA TV não fornece canais ou conteúdos.</div>}
               </section>
             )}
@@ -1120,7 +1254,31 @@ export default function App({ legacy = false }: AppProps) {
                 </div>
 
                 {page === 'events' && <div className="catalog-info-note">A lista atual não fornece programação EPG. Esta área mostra canais classificados como esportes ou eventos.</div>}
-                {page === 'radio' && <div className="catalog-info-note">As rádios aparecem aqui quando a lista identifica o canal ou categoria com “Rádio”, “Radio”, “FM” ou “AM”.</div>}
+                {page === 'events' && discovery?.events.length ? <>
+                  <SectionHeading title="Jogos de Hoje" subtitle={`${discovery.events.length} partidas · horário de Brasília`} />
+                  <div className="event-card-rail">{discovery.events.map(event => {
+                    const related = liveChannels.find(item => {
+                      const text = `${item.name} ${item.group}`.toLocaleLowerCase()
+                      const tokens = [event.homeTeam, event.awayTeam, event.league].flatMap(value => value.toLocaleLowerCase().split(/\s+/)).filter(token => token.length > 4)
+                      return tokens.some(token => text.includes(token))
+                    })
+                    return <article className="event-card" key={event.id}>
+                      <div className="event-card-league"><Trophy size={14} /> {event.league}</div>
+                      <div className="event-card-teams">{event.homeBadge && <img src={event.homeBadge} alt="" loading="lazy" />}<b>{event.homeTeam}</b><span>×</span><b>{event.awayTeam}</b>{event.awayBadge && <img src={event.awayBadge} alt="" loading="lazy" />}</div>
+                      <div className="event-card-time">{formatMatchTime(event)}</div>
+                      <button className="secondary-btn" onClick={() => related ? handleSelectMedia(related) : openDiscoverySearch(event.homeTeam)}>{related ? `Assistir · ${related.name}` : 'Buscar canal na TV ao vivo'}</button>
+                    </article>
+                  })}</div>
+                </> : page === 'events' && <div className="catalog-info-note">Não há partidas de futebol retornadas para hoje. A agenda é atualizada automaticamente quando os dados estão disponíveis.</div>}
+                {page === 'events' && !activeProfile.isKids && discovery?.trending.length ? <>
+                  <SectionHeading title="Filmes e Séries do Momento" subtitle="Tendências da semana · busque na sua lista" />
+                  <div className="discovery-card-rail">{discovery.trending.slice(0, 16).map(item => <article className="discovery-title-card" key={`${item.kind}-${item.id}`}>
+                    <button className="discovery-title-art" onClick={() => openDiscoverySearch(item.title)} style={item.poster ? { backgroundImage: `url("${item.poster}")` } : undefined} aria-label={`Buscar ${item.title}`} />
+                    <div><b>{item.title}</b><small>{item.kind === 'series' ? 'Série' : 'Filme'}{item.year ? ` · ${item.year}` : ''}{item.rating ? ` · ★ ${item.rating.toFixed(1)}` : ''}</small></div>
+                    <button className="secondary-btn" onClick={() => openDiscoverySearch(item.title)}>Buscar no catálogo</button>
+                  </article>)}</div>
+                </> : page === 'events' && !activeProfile.isKids && !discovery?.tmdbEnabled ? <div className="catalog-info-note">Para tendências de filmes e séries, configure TMDB_API_KEY no ambiente do servidor. Canais e títulos das suas listas continuam disponíveis abaixo.</div> : null}
+                {page === 'radio' && <div className="catalog-info-note">Estações públicas do Brasil com nome e capa fornecidos pelo Radio Browser. A disponibilidade depende de cada emissora.{publicRadioError ? ` ${publicRadioError}` : ''}</div>}
 
                 {page === 'ondemand' && (
                   <div className="category-row demand-kind-row" aria-label="Tipo de conteúdo">
@@ -1140,7 +1298,7 @@ export default function App({ legacy = false }: AppProps) {
 
                 {filtered.length ? (
                   <>
-                    <MediaGrid items={visibleItems} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
+                    <MediaGrid className={page === 'radio' ? 'radio-stations-grid' : ''} items={visibleItems} favorites={favoriteSet} onSelect={handleSelectMedia} onFavorite={toggleFavorite} />
                     {(visibleCount < filtered.length || remoteHasMore) && (
                       <button className="load-more-btn" disabled={remoteLoading} onClick={() => {
                         setVisibleCount(n => n + pageSize)
@@ -1150,7 +1308,7 @@ export default function App({ legacy = false }: AppProps) {
                       </button>
                     )}
                   </>
-                ) : remoteLoading ? (
+                ) : remoteLoading || page === 'radio' && publicRadioLoading ? (
                   <div className="empty-inline" role="status">Carregando itens do catálogo...</div>
                 ) : (
                   <div className="empty-state">
@@ -1221,6 +1379,11 @@ export default function App({ legacy = false }: AppProps) {
                     ))}
                   </div>
                 ) : <div className="empty-inline">Nenhuma lista conectada ainda.</div>}
+                {discovery?.tmdbEnabled && <div className="tmdb-credits">
+                  <span>Créditos de dados e imagens</span>
+                  <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer" aria-label="The Movie Database (TMDB)"><img src="https://www.themoviedb.org/assets/2/v4/logos/v2/blue.svg" alt="TMDB" /></a>
+                  <small>Este produto usa a API TMDB, mas não é endossado nem certificado pela TMDB.</small>
+                </div>}
               </section>
             )}
 
@@ -1230,7 +1393,10 @@ export default function App({ legacy = false }: AppProps) {
           </>
         )}
 
-        <footer className="app-footer"><span>© 2026 NEXA TV</span><span>Player independente · Conteúdo fornecido pelo usuário</span></footer>
+        <footer className="app-footer">
+          <img src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" />
+          <small>© {new Date().getFullYear()} NEXA TV</small>
+        </footer>
       </main>
 
       {message && page !== 'settings' && (
@@ -1290,7 +1456,7 @@ function MediaGrid({ items, favorites, onSelect, onFavorite, className = '' }: {
       {items.map(item => (
         <article className="media-card" key={item.id}>
           <button className="media-poster" onClick={() => onSelect(item)}>
-            {item.logo ? <img src={item.logo} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = 'none' }} /> : <div className="poster-placeholder">{item.kind === 'live' ? <Tv /> : item.kind === 'movie' ? <Film /> : <Clapperboard />}<span>NEXA TV</span></div>}
+            {item.logo ? <img src={item.logo} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = 'none' }} /> : <div className="poster-placeholder">{item.id.startsWith('radio-browser:') ? <Radio /> : item.kind === 'live' ? <Tv /> : item.kind === 'movie' ? <Film /> : <Clapperboard />}<span>{item.id.startsWith('radio-browser:') ? 'RÁDIO' : 'NEXA TV'}</span></div>}
             <span className="poster-play"><Play fill="currentColor" size={22} /></span>
             <span className="poster-kind">{item.kind === 'live' ? 'AO VIVO' : item.kind === 'movie' ? 'FILME' : 'SÉRIE'}</span>
           </button>

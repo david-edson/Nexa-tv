@@ -104,8 +104,14 @@ export function getAgeClassification(rating?: string): number | null {
   return match ? Number(match[1]) : null
 }
 
+export function isAdultContent(item: Pick<MediaItem, 'name' | 'group'>): boolean {
+  const labels = `${item.name} ${item.group}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR')
+  return /(?:^|[^\p{L}\p{N}])(?:adult(?:o|a|os|as)?|xxx|nsfw|porn(?:o|os|a|as)?|erotic(?:o|a|os|as)?|18\s*\+|\+\s*18|18\s*anos?)(?:$|[^\p{L}\p{N}])/iu.test(labels)
+}
+
 export function isKidAppropriate(item: Pick<MediaItem, 'kind' | 'rating' | 'name' | 'group'>): boolean {
   if (item.kind !== 'movie' && item.kind !== 'series') return false
+  if (isAdultContent(item)) return false
   if (/\b(adulto|adult|xxx|porn[oô]?|er[oó]tic[oa])\b/i.test(`${item.name} ${item.group}`)) return false
   const age = getAgeClassification(item.rating)
   return age !== null && age <= 12

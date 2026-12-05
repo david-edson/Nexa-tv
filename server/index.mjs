@@ -25,6 +25,8 @@ const MAX_M3U_BYTES = 150 * 1024 * 1024
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024
 const MAX_REDIRECTS = 5
 const VERSION = '2.0.0'
+let discoveryCache = null
+let discoveryCacheAt = 0
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -57,6 +59,8 @@ class ApiError extends Error {
 // As credenciais ficam somente aqui (disco local, server/data/sessions.json) e nunca no navegador.
 const sessions = new Map()
 const xtreamCatalogs = new Map()
+const seriesDetailsCache = new Map()
+const seriesDetailsInflight = new Map()
 
 function loadSessions() {
   try {
@@ -202,8 +206,8 @@ function openUpstream(targetUrl, { headers = {}, redirects = MAX_REDIRECTS, time
   })
 }
 
-async function requestText(url, { timeoutMs = 60000, maxBytes = MAX_API_BYTES } = {}) {
-  const { res } = await openUpstream(url, { headers: { Accept: 'application/json, text/plain, */*', 'Accept-Encoding': 'gzip' } })
+async function requestText(url, { timeoutMs = 60000, maxBytes = MAX_API_BYTES, headers = {}, connectTimeoutMs = 30000 } = {}) {
+  const { res } = await openUpstream(url, { headers: { Accept: 'application/json, text/plain, */*', 'Accept-Encoding': 'gzip', ...headers }, timeoutMs: connectTimeoutMs })
   if ((res.statusCode || 0) >= 400) { res.resume(); throw new ApiError(`Provedor respondeu HTTP ${res.statusCode}.`, 502) }
   let stream = res
   if (/gzip/i.test(String(res.headers['content-encoding'] || ''))) {
@@ -226,14 +230,14 @@ async function requestText(url, { timeoutMs = 60000, maxBytes = MAX_API_BYTES } 
   return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')
 }
 
-async function xtreamApi(session, action, extraParams = {}) {
+async function xtreamApi(session, action, extraParams = {}, requestOptions = {}) {
   const baseUrl = session.server.endsWith('/') ? session.server : `${session.server}/`
   const u = new URL('player_api.php', baseUrl)
   u.searchParams.set('username', session.username)
   u.searchParams.set('password', session.password)
   if (action) u.searchParams.set('action', action)
   for (const [k, v] of Object.entries(extraParams)) if (v != null && v !== '') u.searchParams.set(k, String(v))
-  const text = await requestText(u.toString())
+  const text = await requestText(u.toString(), requestOptions)
   try { return JSON.parse(text) } catch { throw new ApiError('O provedor retornou uma resposta inválida.', 502) }
 }
 
@@ -438,6 +442,37 @@ function buildSeriesDetails(raw, sid, seriesId) {
   }
 }
 
+async function getReliableSeriesDetails(session, sid, seriesId) {
+  const cacheKey = `${sid}:${seriesId}`
+  const cached = seriesDetailsCache.get(cacheKey)
+  if (cached && Date.now() - cached.createdAt < 15 * 60 * 1000) return cached.details
+  if (seriesDetailsInflight.has(cacheKey)) return seriesDetailsInflight.get(cacheKey)
+
+  const pending = (async () => {
+    let lastError
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const raw = await xtreamApi(session, 'get_series_info', { series_id: seriesId }, { timeoutMs: 25000, connectTimeoutMs: 12000, maxBytes: 20 * 1024 * 1024 })
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.keys(raw).length) {
+          throw new ApiError('O provedor retornou detalhes vazios para esta série.', 502)
+        }
+        const details = buildSeriesDetails(raw, sid, seriesId)
+        seriesDetailsCache.set(cacheKey, { createdAt: Date.now(), details })
+        if (seriesDetailsCache.size > 500) seriesDetailsCache.delete(seriesDetailsCache.keys().next().value)
+        return details
+      } catch (error) {
+        lastError = error
+        const status = error instanceof ApiError ? error.status : 0
+        if (attempt >= 2 || status === 401 || status === 403 || status === 404) throw error
+        await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)))
+      }
+    }
+    throw lastError || new ApiError('Não foi possível carregar os detalhes da série.', 502)
+  })()
+  seriesDetailsInflight.set(cacheKey, pending)
+  try { return await pending } finally { seriesDetailsInflight.delete(cacheKey) }
+}
+
 function buildXtreamCatalog(sid, live, movies, series, liveCategories, movieCategories, seriesCategories) {
   const categoryMap = list => new Map(arr(list).map(category => [String(category.category_id), category.category_name]))
   const liveGroups = categoryMap(liveCategories)
@@ -529,6 +564,99 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && u.pathname === '/api/health') {
       return json(req, res, 200, { ok: true, service: 'NEXA TV API', version: VERSION, sessions: sessions.size })
+    }
+
+    if (req.method === 'GET' && u.pathname === '/api/discovery/today') {
+      if (discoveryCache && Date.now() - discoveryCacheAt < 15 * 60 * 1000) return json(req, res, 200, discoveryCache)
+      const dateParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+      const dateValue = Object.fromEntries(dateParts.map(part => [part.type, part.value]))
+      const today = `${dateValue.year}-${dateValue.month}-${dateValue.day}`
+      const sportsPromise = requestText(`https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=${today}&s=Soccer`, { timeoutMs: 12000, maxBytes: 2 * 1024 * 1024 })
+        .then(text => {
+          const events = JSON.parse(text)?.events
+          return Array.isArray(events) ? events.filter(event => /soccer|football/i.test(event.strSport || 'Soccer')).map(event => ({
+            id: String(event.idEvent || ''), title: String(event.strEvent || ''), league: String(event.strLeague || ''),
+            date: String(event.dateEvent || today), time: String(event.strTime || ''), timestamp: String(event.strTimestamp || ''),
+            homeTeam: String(event.strHomeTeam || ''), awayTeam: String(event.strAwayTeam || ''),
+            homeBadge: String(event.strHomeTeamBadge || ''), awayBadge: String(event.strAwayTeamBadge || ''),
+            status: String(event.strStatus || ''), sport: String(event.strSport || 'Soccer')
+          })) : []
+        }).catch(() => [])
+      const tmdbToken = process.env.TMDB_ACCESS_TOKEN
+      const tmdbApiKey = process.env.TMDB_API_KEY
+      const tmdbCredential = tmdbToken || tmdbApiKey
+      const tmdbQuery = tmdbApiKey && !tmdbToken ? `&api_key=${encodeURIComponent(tmdbApiKey)}` : ''
+      const trendingPromise = tmdbCredential ? requestText(`https://api.themoviedb.org/3/trending/all/week?language=pt-BR${tmdbQuery}`, {
+        timeoutMs: 12000, maxBytes: 2 * 1024 * 1024,
+        headers: tmdbToken ? { Authorization: `Bearer ${tmdbToken}` } : {}
+      }).then(text => {
+        const entries = JSON.parse(text)?.results
+        return Array.isArray(entries) ? entries.filter(item => item && (item.media_type === 'movie' || item.media_type === 'tv')).slice(0, 20).map(item => ({
+          id: String(item.id), kind: item.media_type === 'tv' ? 'series' : 'movie',
+          title: String(item.title || item.name || ''), overview: String(item.overview || ''),
+          poster: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : '',
+          backdrop: item.backdrop_path ? `https://image.tmdb.org/t/p/w1280${item.backdrop_path}` : '',
+          rating: Number(item.vote_average) || 0, year: String(item.release_date || item.first_air_date || '').slice(0, 4)
+        })).filter(item => item.title) : []
+      }).catch(() => []) : Promise.resolve([])
+      const [events, trending] = await Promise.all([sportsPromise, trendingPromise])
+      discoveryCache = { date: today, events, trending, tmdbEnabled: Boolean(tmdbCredential) }
+      discoveryCacheAt = Date.now()
+      return json(req, res, 200, discoveryCache)
+    }
+
+    if (req.method === 'GET' && u.pathname === '/api/discovery/title') {
+      const tmdbToken = process.env.TMDB_ACCESS_TOKEN
+      const tmdbApiKey = process.env.TMDB_API_KEY
+      if (!tmdbToken && !tmdbApiKey) return json(req, res, 200, { metadata: null, reason: 'TMDB_API_KEY não configurada no servidor.' })
+      const titleQuery = (u.searchParams.get('query') || '').trim().slice(0, 120)
+      if (!titleQuery) return json(req, res, 400, { error: 'Título ausente.' })
+      const headers = tmdbToken ? { Authorization: `Bearer ${tmdbToken}` } : {}
+      const keyParam = tmdbApiKey && !tmdbToken ? `&api_key=${encodeURIComponent(tmdbApiKey)}` : ''
+      const searchText = await requestText(`https://api.themoviedb.org/3/search/movie?language=pt-BR&include_adult=false&query=${encodeURIComponent(titleQuery)}${keyParam}`, { timeoutMs: 12000, maxBytes: 512 * 1024, headers })
+      const first = JSON.parse(searchText)?.results?.[0]
+      if (!first?.id) return json(req, res, 200, { metadata: null })
+      const detailText = await requestText(`https://api.themoviedb.org/3/movie/${encodeURIComponent(first.id)}?language=pt-BR${keyParam}`, { timeoutMs: 12000, maxBytes: 512 * 1024, headers })
+      const details = JSON.parse(detailText)
+      return json(req, res, 200, { metadata: {
+        title: details.title || first.title || titleQuery, overview: details.overview || first.overview || '',
+        backdrop: details.backdrop_path ? `https://image.tmdb.org/t/p/w1280${details.backdrop_path}` : '',
+        poster: details.poster_path ? `https://image.tmdb.org/t/p/w500${details.poster_path}` : '',
+        year: String(details.release_date || '').slice(0, 4), runtime: Number(details.runtime) || 0,
+        rating: Number(details.vote_average) || 0,
+        genres: Array.isArray(details.genres) ? details.genres.map(genre => genre.name).join(' · ') : ''
+      } })
+    }
+
+    if (req.method === 'GET' && u.pathname === '/api/radio/stations') {
+      const text = await requestText('https://de1.api.radio-browser.info/json/stations/bycountrycodeexact/BR?hidebroken=true&order=clickcount&reverse=true&limit=100', {
+        timeoutMs: 20000,
+        maxBytes: 2 * 1024 * 1024,
+        headers: { 'User-Agent': `NEXA TV/${VERSION} (https://nexa-tv.onrender.com)` }
+      })
+      let stations
+      try { stations = JSON.parse(text) } catch { throw new ApiError('O diretório público de rádios retornou dados inválidos.', 502) }
+      if (!Array.isArray(stations)) throw new ApiError('O diretório público de rádios retornou dados inválidos.', 502)
+      const safeStations = stations.filter(station => station && typeof station.stationuuid === 'string' && typeof station.name === 'string' && /^https?:\/\//i.test(station.url_resolved || station.url || '')).map(station => ({
+        stationuuid: station.stationuuid,
+        name: station.name.trim().slice(0, 160),
+        url: station.url,
+        url_resolved: station.url_resolved || station.url,
+        favicon: /^https?:\/\//i.test(station.favicon || '') ? station.favicon : '',
+        state: typeof station.state === 'string' ? station.state.slice(0, 100) : '',
+        tags: typeof station.tags === 'string' ? station.tags.slice(0, 200) : ''
+      }))
+      return json(req, res, 200, { stations: safeStations })
+    }
+
+    const radioClickMatch = u.pathname.match(/^\/api\/radio\/click\/([a-f0-9-]{36})$/i)
+    if (req.method === 'GET' && radioClickMatch) {
+      const text = await requestText(`https://de1.api.radio-browser.info/json/url/${radioClickMatch[1]}`, {
+        timeoutMs: 10000,
+        maxBytes: 16 * 1024,
+        headers: { 'User-Agent': `NEXA TV/${VERSION} (https://nexa-tv.onrender.com)` }
+      })
+      return json(req, res, 200, { ok: true, result: text.trim() })
     }
 
     if (req.method === 'GET' && u.pathname === '/api/proxy/live') {
@@ -742,10 +870,12 @@ const server = http.createServer(async (req, res) => {
         items = items.filter(item => wanted.has(item.id))
       }
       if (kids) {
-        items = items.filter(item =>
-          (item.kind === 'movie' || item.kind === 'series') &&
-          item.rating && /^(?:l|livre|g|tv-y|tv-g|0\s*anos?|tv-y7(?:-fv)?|(?:10|12)\s*(?:anos?|years? old|\+)|\+(?:10|12)|tv-(?:10|12))$/i.test(String(item.rating).trim())
-        )
+        items = items.filter(item => {
+          const labels = `${item.name || ''} ${item.group || ''}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR')
+          const adult = /(?:^|[^\p{L}\p{N}])(?:adult(?:o|a|os|as)?|xxx|nsfw|porn(?:o|os|a|as)?|erotic(?:o|a|os|as)?|18\s*\+|\+\s*18|18\s*anos?)(?:$|[^\p{L}\p{N}])/iu.test(labels)
+          return !adult && (item.kind === 'movie' || item.kind === 'series') &&
+            item.rating && /^(?:l|livre|g|tv-y|tv-g|0\s*anos?|tv-y7(?:-fv)?|(?:10|12)\s*(?:anos?|years? old|\+)|\+(?:10|12)|tv-(?:10|12))$/i.test(String(item.rating).trim())
+        })
       }
       return json(req, res, 200, {
         items: items.slice(offset, offset + limit),
@@ -759,14 +889,14 @@ const server = http.createServer(async (req, res) => {
       const [, sid, seriesId] = seriesMatch
       const session = sessions.get(sid)
       if (!session) return json(req, res, 401, { error: 'Sessão Xtream expirada. Conecte novamente em Minhas listas.' })
-      const raw = await xtreamApi(session, 'get_series_info', { series_id: seriesId })
-      return json(req, res, 200, buildSeriesDetails(raw, sid, seriesId))
+      return json(req, res, 200, await getReliableSeriesDetails(session, sid, seriesId))
     }
 
     const sessionMatch = u.pathname.match(/^\/api\/xtream\/session\/([a-f0-9]{48})$/)
     if (req.method === 'DELETE' && sessionMatch) {
       const removed = sessions.delete(sessionMatch[1])
       xtreamCatalogs.delete(sessionMatch[1])
+      for (const key of seriesDetailsCache.keys()) if (key.startsWith(`${sessionMatch[1]}:`)) seriesDetailsCache.delete(key)
       if (removed) saveSessions()
       return json(req, res, 200, { ok: true, removed })
     }
