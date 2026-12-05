@@ -1325,3 +1325,46 @@ html,body,#root{max-width:100%;overflow-x:hidden}
 .video-wrap.image-media{display:grid;place-items:center;background:#000}
 .video-wrap.image-media .player-image{width:100%;height:100%;object-fit:contain}
 .video-wrap.image-media .center-controls,.video-wrap.image-media .video-controls,.video-wrap.image-media .loading-overlay,.video-wrap.image-media .error-overlay{display:none!important}
+
+/* Compact, evenly spaced navigation shared by all web builds. */
+@media(min-width:981px){
+  .topbar{gap:clamp(5px,.7vw,13px);padding-inline:clamp(14px,1.8vw,34px)}
+  .brand-logo{width:clamp(76px,6vw,100px)}
+  .primary-nav{flex:1 1 auto;min-width:0;overflow:visible;justify-content:space-between;gap:2px}
+  .primary-nav .nav-item{flex:0 1 auto;min-width:0;gap:clamp(4px,.45vw,8px);padding:9px clamp(5px,.55vw,10px);font-size:clamp(10px,.72vw,13px)}
+  .primary-nav .nav-item span{overflow:hidden;text-overflow:ellipsis}
+  .primary-nav .nav-item--support{flex:0 0 38px;width:38px;height:38px;min-height:38px;padding:0;border-radius:50%;background:#c9f469;color:#17231a}
+  .primary-nav .nav-item--support span{display:none}
+  .top-actions{gap:clamp(4px,.5vw,9px)}
+  .top-search.search-box{position:relative;flex:0 0 40px;width:40px;min-width:40px;height:40px;padding:0;overflow:visible;border-radius:50%;background:transparent}
+  .top-search .mobile-search-toggle{display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:#ffffff14;color:#eff5f6}
+  .top-search .mobile-search-toggle:hover{background:#ffffff26}
+  .top-search .desktop-search-icon{display:none}
+  .top-search:not(.mobile-search-expanded) input{display:none}
+  .top-search.mobile-search-expanded input{position:absolute;z-index:40;top:49px;left:0;display:block;width:min(330px,42vw);height:44px;padding:0 42px 0 14px;border:1px solid #ffffff24;border-radius:13px;background:#111d29;color:#fff;box-shadow:0 12px 30px #0007;font-size:13px}
+  .top-search.mobile-search-expanded>button:not(.mobile-search-toggle){position:absolute;z-index:41;top:54px;left:min(286px,calc(42vw - 42px));display:grid;place-items:center;width:34px;height:34px;border:0;border-radius:50%;background:transparent;color:#c6d1da}
+}
+.home-page .spotlight-hero{min-height:260px;max-height:360px;height:auto;padding:clamp(28px,3vw,48px);align-items:center}
+.home-page .spotlight-hero .hero-content{max-width:min(780px,78%)}
+.home-page .spotlight-hero h1{max-width:100%;margin:10px 0 14px;font-size:clamp(30px,3.2vw,48px);line-height:1.06;letter-spacing:-1.1px}
+.home-page .spotlight-hero p{max-width:650px;margin:0;line-height:1.45}
+.home-page .spotlight-hero .hero-buttons{margin-top:17px}
+@media(max-width:760px){
+  .home-page .spotlight-hero{min-height:180px;max-height:none;padding:18px 18px 43px;align-items:flex-start}
+  .home-page .spotlight-hero .hero-content{max-width:100%}
+  .home-page .spotlight-hero h1{font-size:clamp(23px,6vw,30px);line-height:1.08;margin:7px 0 9px}
+  .home-page .spotlight-hero p{font-size:11px}
+  .home-page .spotlight-hero .hero-buttons{margin-top:10px}
+}
+@media(max-width:980px){
+  .primary-nav.open{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none}
+  .primary-nav.open::-webkit-scrollbar{display:none}
+  .primary-nav.open .nav-item{flex:0 0 auto}
+  .primary-nav.open .nav-item--support{flex:0 0 38px;width:38px;height:38px;min-height:38px;padding:0;border-radius:50%}
+}
+@media(min-width:761px) and (max-width:980px){
+  .top-search.search-box{position:relative;flex:0 0 40px;width:40px;min-width:40px;height:40px;padding:0;overflow:visible;background:transparent}
+  .top-search .mobile-search-toggle{display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:#ffffff14;color:#eff5f6}
+  .top-search:not(.mobile-search-expanded) input{display:none}
+  .top-search.mobile-search-expanded input{position:absolute;z-index:40;top:49px;left:0;display:block;width:min(330px,65vw);height:44px;padding:0 42px 0 14px;border:1px solid #ffffff24;border-radius:13px;background:#111d29;color:#fff;box-shadow:0 12px 30px #0007;font-size:13px}
+}

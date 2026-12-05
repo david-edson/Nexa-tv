@@ -851,8 +851,21 @@ export default function App({ legacy = false }: AppProps) {
 
   function addPlaylist(name: string, source: string, items: MediaItem[], sessionId?: string, id?: string) {
     if (!items.length) { setMessage('Nenhum conteúdo válido foi encontrado nesta lista.'); return }
-    const playlist: Playlist = { id: id || newId(), name: name || 'Minha lista', source, addedAt: Date.now(), sessionId, items }
-    persist([...playlists, playlist])
+    const canonicalServer = (value: string) => value.replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLocaleLowerCase('en-US')
+    const existing = sessionId ? playlistsRef.current.find(playlist =>
+      playlist.sessionId && playlist.name === name && canonicalServer(playlist.source) === canonicalServer(source)
+    ) : undefined
+    const playlist: Playlist = {
+      id: id || existing?.id || newId(),
+      name: name || 'Minha lista',
+      source,
+      addedAt: existing?.addedAt || Date.now(),
+      sessionId,
+      items: existing && sessionId ? preservePlaylistItemIds(existing.items, items) : items
+    }
+    persist(existing
+      ? playlistsRef.current.map(saved => saved.id === existing.id ? playlist : saved)
+      : [...playlistsRef.current, playlist])
     setMessage(`${items.length} itens importados com sucesso.`)
     setSelectedSeries(null)
     setPage('live')
@@ -912,17 +925,24 @@ export default function App({ legacy = false }: AppProps) {
     try {
       const catalog = await connectXtream(xtream, legacy)
       if (catalog.paged && catalog.catalogCounts && catalog.catalogCategories) {
+        const normalizeServer = (value: string) => value.replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLocaleLowerCase('en-US')
+        const source = xtream.server.trim().replace(/\/+$/, '')
+        const existing = playlistsRef.current.find(playlist =>
+          playlist.sessionId && playlist.name.endsWith(xtream.username.trim()) && normalizeServer(playlist.source) === normalizeServer(source)
+        )
         const playlist: Playlist = {
-          id: newId(),
+          id: existing?.id || newId(),
           name: `Xtream — ${xtream.username.trim()}`,
-          source: xtream.server.trim().replace(/\/$/, ''),
-          addedAt: Date.now(),
+          source,
+          addedAt: existing?.addedAt || Date.now(),
           sessionId: catalog.sessionId,
           catalogCounts: catalog.catalogCounts,
           catalogCategories: catalog.catalogCategories,
-          items: []
+          items: existing?.items || []
         }
-        persist([...playlists, playlist])
+        persist(existing
+          ? playlistsRef.current.map(saved => saved.id === existing.id ? playlist : saved)
+          : [...playlistsRef.current, playlist])
         setPage('live')
         setGroup('Todas')
         setMessage('Conta Xtream conectada. Carregando canais em partes.')
@@ -1109,7 +1129,6 @@ export default function App({ legacy = false }: AppProps) {
           <div className="brand"><img className="brand-logo" src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" /></div>
           <button className="mobile-menu icon-btn" onClick={() => setMobileMenu(value => !value)} aria-label={mobileMenu ? 'Fechar menu' : 'Abrir menu'}>{mobileMenu ? <X /> : <Menu />}</button>
           <div className={`search-box top-search${mobileSearchOpen ? ' mobile-search-expanded' : ''}`}>
-            <Search size={17} className="desktop-search-icon" />
             <button className="mobile-search-toggle" aria-label={mobileSearchOpen ? 'Fechar busca' : 'Abrir busca'} onClick={() => {
               const open = !mobileSearchOpen
               setMobileSearchOpen(open)
