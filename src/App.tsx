@@ -44,7 +44,7 @@ type PlaylistRefreshResult = {
   playlist?: Playlist
 }
 
-type AppProps = { legacy?: boolean }
+type AppProps = { legacy?: boolean; ipadMode?: boolean }
 type PublicRadioStation = { stationuuid: string; name: string; url_resolved: string; favicon?: string; state?: string; tags?: string }
 type DiscoveryEvent = { id: string; title: string; league: string; date: string; time: string; timestamp: string; homeTeam: string; awayTeam: string; homeBadge: string; awayBadge: string; status: string; sport: string; broadcastChannels?: string[] }
 type TrendingTitle = { id: string; kind: 'movie' | 'series'; title: string; overview: string; poster: string; backdrop: string; rating: number; year: string }
@@ -192,7 +192,7 @@ function releaseTvFullscreen(): void {
   }
 }
 
-export default function App({ legacy = false }: AppProps) {
+export default function App({ legacy = false, ipadMode = false }: AppProps) {
   const [tvLayout, setTvLayout] = useState(detectTvLayout)
   const [clockTime, setClockTime] = useState(() => new Date())
   const [page, setPage] = useState<Page>('home')
@@ -209,7 +209,7 @@ export default function App({ legacy = false }: AppProps) {
   const [selectedSeries, setSelectedSeries] = useState<MediaItem | null>(null)
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
-  const pageSize = legacy ? 24 : 60
+  const pageSize = legacy || ipadMode ? 24 : 60
   const [visibleCount, setVisibleCount] = useState(pageSize)
   const [group, setGroup] = useState('Todas')
   const [onDemandKind, setOnDemandKind] = useState<'all' | 'movie' | 'series'>('all')
@@ -1139,8 +1139,8 @@ export default function App({ legacy = false }: AppProps) {
   }
 
   return (
-    <div className={`app-shell${legacy ? ' app-shell--legacy' : ''}${tvLayout ? ' app-shell--tv' : ''}`}>
-      {!legacy && <StartupSplash />}
+    <div className={`app-shell${legacy || ipadMode ? ' app-shell--legacy' : ''}${tvLayout ? ' app-shell--tv' : ''}`}>
+      {!legacy && !ipadMode && <StartupSplash />}
       <main className="main-content">
         <header className="topbar">
           <div className="brand"><img className="brand-logo" src={legacy ? `${import.meta.env.BASE_URL}icons/nexa-tv-horizontal.svg` : './icons/nexa-tv-horizontal.svg'} alt="NEXA TV" /></div>
