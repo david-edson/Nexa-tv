@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -34,6 +34,46 @@ const emitLegacyLogo: Plugin = {
   }
 }
 
+let ipadLegacyLoader = ''
+
+const ipadIos9Loader: Plugin = {
+  name: 'ipad-ios9-explicit-loader',
+  apply: 'build',
+  generateBundle: {
+    order: 'post',
+    handler(_options, bundle) {
+      if (!isIpad) return
+      const polyfills = Object.keys(bundle).find(file => file.startsWith('assets/polyfills-legacy-') && file.endsWith('.js'))
+      const entry = Object.keys(bundle).find(file => file.startsWith('assets/index-legacy-') && file.endsWith('.js'))
+      if (!polyfills || !entry) return
+
+      const fail = `function(){var root=document.getElementById('root');if(root){root.innerHTML='';var message=document.createElement('div');message.style.cssText='padding:24px;color:#eef5fb;font:16px Arial,sans-serif';message.innerHTML='<h2>NEXA TV nao iniciou</h2><p>Feche esta aba e abra novamente. Confira tambem sua conexao.</p>';root.appendChild(message)}}`
+      const loader = `<script>(function(){var probe=document.createElement('script');var ua=navigator.userAgent;var oldIOS=/iP(ad|hone|od).*OS (9|10|11)_/.test(ua);if(('noModule' in probe)&&!oldIOS)return;var fail=${fail};var poly=document.createElement('script');poly.src='/${route}/${polyfills}';poly.onerror=fail;poly.onload=function(){if(!window.System){fail();return}window.System.import('/${route}/${entry}').catch(fail)};document.body.appendChild(poly)})()</script>`
+      ipadLegacyLoader = loader
+    }
+  },
+  closeBundle: {
+    order: 'post',
+    handler() {
+      if (!isIpad) return
+      if (!ipadLegacyLoader) throw new Error('iOS 9 loader assets were not generated.')
+      const outputDir = path.resolve(projectRoot, `dist/${route}`)
+      const htmlPath = path.join(outputDir, 'index.html')
+      const files = readdirSync(path.join(outputDir, 'assets'))
+      const modernEntry = files.find(file => /^index-[^l][^/]*\.js$/.test(file))
+      const modernCss = files.find(file => /^index-[^/]*\.css$/.test(file))
+      if (!modernEntry || !modernCss) throw new Error('Modern iPad web assets were not generated.')
+      const sourceHtml = readFileSync(path.resolve(projectRoot, 'ipad/index.html'), 'utf8')
+      const html = sourceHtml
+        .replace(/\s*<script\b[^>]*type=["']module["'][^>]*>[\s\S]*?<\/script>/i, '')
+        .replace(/<\/head>/i, `<link rel="stylesheet" crossorigin href="/${route}/assets/${modernCss}"></head>`)
+        .replace(/<\/body>/i, `<script type="module" crossorigin src="/${route}/assets/${modernEntry}"></script>${ipadLegacyLoader}</body>`)
+      mkdirSync(outputDir, { recursive: true })
+      writeFileSync(htmlPath, html)
+    }
+  }
+}
+
 export default defineConfig({
   root: path.resolve(projectRoot, isLite ? 'lite' : isIpad ? 'ipad' : 'legacy'),
   base: `/${route}/`,
@@ -42,7 +82,8 @@ export default defineConfig({
     react(),
     removeRemoteFontImport,
     ...(isLegacy || isLite || isIpad ? [legacy({ targets: ['iOS >= 9', 'Safari >= 9', 'Android >= 5', 'Chrome >= 49'] })] : []),
-    emitLegacyLogo
+    emitLegacyLogo,
+    ipadIos9Loader
   ],
   build: {
     outDir: path.resolve(projectRoot, `dist/${route}`),
