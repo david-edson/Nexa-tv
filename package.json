@@ -1,0 +1,95 @@
+{
+  "name": "nexa-tv",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:server\" \"npm:vite\"",
+    "build": "npm run build:web",
+    "build:app": "tsc -b && vite build",
+    "build:legacy-web": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com NEXA_WEB_ROUTE=tv-legacy vite build --config vite.legacy.config.ts --mode legacy",
+    "build:lite-web": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com NEXA_WEB_ROUTE=tv-lite vite build --config vite.legacy.config.ts --mode lite",
+    "build:ipad-web": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com NEXA_WEB_ROUTE=tv-ipad vite build --config vite.legacy.config.ts --mode ipad",
+    "build:web": "npm run build:app && npm run build:legacy-web && npm run build:lite-web && npm run build:ipad-web",
+    "build:android": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com NEXA_ANDROID_LEGACY=true npm run build:app",
+    "build:ios": "cross-env VITE_API_BASE_URL=https://nexa-tv.onrender.com npm run build:app",
+    "android:sync": "npm run build:android && cap sync android",
+    "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
+    "windows:dev": "npm run build:app && electron .",
+    "windows:installer": "npm run build:app && electron-builder --win nsis",
+    "start": "node server/index.mjs",
+    "preview": "concurrently -k -n api,web \"npm:server\" \"vite preview --host 127.0.0.1\"",
+    "server": "node --inspect=127.0.0.1:9229 server/index.mjs",
+    "vite": "vite --host 127.0.0.1",
+    "typecheck": "tsc -b",
+    "test": "npm run test:m3u && npm run test:profiles && npm run test:seek && npm run test:device && npm run test:playback-progress && npm run test:spatial-navigation && npm run test:playlist-identity && npm run test:server",
+    "test:server": "node --test scripts/test-server.mjs",
+    "test:m3u": "node --test scripts/test-m3u.mjs",
+    "test:profiles": "node --test scripts/test-profiles.mjs",
+    "test:seek": "node --test scripts/test-seek.mjs",
+    "test:device": "node --test scripts/test-device.mjs",
+    "test:playback-progress": "node --test scripts/test-playback-progress.mjs",
+    "test:spatial-navigation": "node --test scripts/test-spatial-navigation.mjs",
+    "test:playlist-identity": "node --test scripts/test-playlist-identity.mjs"
+  },
+  "build": {
+    "appId": "com.nexatv.desktop",
+    "productName": "NEXA TV",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "assets/**/*",
+      "!server/data",
+      "!server/data/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico"
+    }
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
+    "ffmpeg-static": "^5.3.0",
+    "hls.js": "^1.5.18",
+    "lucide-react": "^0.468.0",
+    "mpegts.js": "^1.8.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-legacy": "^6.1.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "abortcontroller-polyfill": "^1.7.8",
+    "concurrently": "^9.1.2",
+    "cross-env": "^10.1.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "gh-pages": "^6.3.0",
+    "typescript": "^5.7.3",
+    "url-polyfill": "^1.1.14",
+    "vite": "^6.0.7",
+    "whatwg-fetch": "^3.6.20"
+  },
+  "description": "NEXA TV — player IPTV (React + Vite) com backend proxy Xtream/HLS",
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

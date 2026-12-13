@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "NEXA TV — Backend (debug)",
+      "type": "node",
+      "request": "attach",
+      "address": "127.0.0.1",
+      "port": 9229,
+      "restart": true,
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "NEXA TV — Testes do backend",
+      "type": "node",
+      "request": "launch",
+      "runtimeArgs": ["--test", "scripts/test-server.mjs"],
+      "console": "integratedTerminal"
+    }
+  ]
+}

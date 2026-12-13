@@ -1,0 +1,136 @@
+.app-shell--legacy {
+  font-family: Arial, sans-serif;
+}
+
+.app-shell--legacy *,
+.app-shell--legacy *::before,
+.app-shell--legacy *::after {
+  animation: none !important;
+  scroll-behavior: auto !important;
+  transition: none !important;
+  box-shadow: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.app-shell--legacy * {
+  box-shadow: none !important;
+  filter: none !important;
+}
+
+.app-shell--legacy .hero-art,
+.app-shell--legacy .hero-glow {
+  display: none;
+}
+
+.app-shell--legacy .hero {
+  background: #101b2a;
+}
+
+.app-shell--legacy button,
+.app-shell--legacy input {
+  min-height: 44px;
+}
+
+.app-shell--legacy button:focus,
+.app-shell--legacy input:focus {
+  outline: 3px solid #42baff !important;
+  outline-offset: 3px;
+}
+
+.app-shell--legacy .profile-choice {
+  min-height: 145px;
+}
+
+@supports not (display: grid) {
+  .app-shell--legacy .media-grid {
+    display: flex;
+    flex-wrap: wrap;
+    margin: -7px;
+  }
+
+  .app-shell--legacy .media-card {
+    width: calc(25% - 14px);
+    margin: 7px;
+  }
+}
+
+@media (min-width: 1200px) {
+  @supports not (display: grid) {
+    .app-shell--legacy .media-card {
+      width: calc(16.666% - 14px);
+    }
+  }
+}
+
+@media (max-width: 760px) {
+  @supports not (display: grid) {
+    .app-shell--legacy .media-card {
+      width: calc(33.333% - 14px);
+    }
+  }
+}
+
+@media (max-width: 390px) {
+  @supports not (display: grid) {
+    .app-shell--legacy .media-card {
+      width: calc(50% - 14px);
+    }
+  }
+}
+
+@supports not (display: grid) {
+  .app-shell--legacy.app-shell--tv .media-card {
+    flex: 0 0 118px;
+    width: 118px;
+    margin: 7px;
+  }
+}
+
+@supports not (aspect-ratio: 1 / 1) {
+  .app-shell--legacy .media-poster,
+  .app-shell--legacy .series-poster-box,
+  .app-shell--legacy .episode-thumb {
+    display: block;
+    height: auto;
+  }
+
+  .app-shell--legacy .media-poster::before,
+  .app-shell--legacy .series-poster-box::before,
+  .app-shell--legacy .episode-thumb::before {
+    content: "";
+    display: block;
+  }
+
+  .app-shell--legacy .media-poster::before {
+    padding-top: 135%;
+  }
+
+  .app-shell--legacy .series-poster-box::before {
+    padding-top: 150%;
+  }
+
+  .app-shell--legacy .episode-thumb::before {
+    padding-top: 56.25%;
+  }
+
+  .app-shell--legacy .media-poster > img,
+  .app-shell--legacy .media-poster > .poster-placeholder,
+  .app-shell--legacy .series-poster-box > img,
+  .app-shell--legacy .series-poster-box > .poster-placeholder,
+  .app-shell--legacy .episode-thumb > img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .app-shell--legacy .episode-thumb > svg {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+  }
+}
