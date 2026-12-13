@@ -21,6 +21,7 @@ import type { MediaItem, SeriesDetails, SeriesEpisode } from '../types'
 
 type Engine = 'hls' | 'mpegts' | 'native'
 type Attempt = { url: string; engine: Engine }
+type VideoFit = 'cover' | 'contain' | 'fill'
 
 const PROXY_PATH = '/api/proxy/live'
 
@@ -471,6 +472,8 @@ interface SettingsPanelProps {
   selectedAudio: AudioTrack | null
   onAudioChange: (track: AudioTrack | null) => void
   videoRef: RefObject<HTMLVideoElement | null>
+  videoFit: VideoFit
+  onVideoFitChange: (fit: VideoFit) => void
 }
 
 function SettingsPanel({
@@ -479,7 +482,7 @@ function SettingsPanel({
   playbackRate, onPlaybackRateChange,
   subtitleTracks, selectedSubtitle, onSubtitleChange,
   subtitleStyle, onSubtitleStyleChange,
-  audioTracks, selectedAudio, onAudioChange
+  audioTracks, selectedAudio, onAudioChange, videoFit, onVideoFitChange
 }: SettingsPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -511,6 +514,24 @@ function SettingsPanel({
         </div>
 
         <div className="settings-content">
+          <div className="settings-section">
+            <div className="settings-section-title">
+              <Maximize size={16} /> Tamanho da tela
+            </div>
+            <div className="settings-options">
+              {([
+                ['cover', 'Preencher tela'],
+                ['contain', 'Mostrar vídeo inteiro'],
+                ['fill', 'Esticar para caber']
+              ] as const).map(([fit, label]) => (
+                <label key={fit} className={`quality-option ${videoFit === fit ? 'active' : ''}`} onClick={() => onVideoFitChange(fit)}>
+                  <span>{label}</span>
+                  {videoFit === fit && <Check size={16} />}
+                </label>
+              ))}
+            </div>
+          </div>
+
           {/* Qualidade */}
           <div className="settings-section">
             <div className="settings-section-title">
@@ -646,6 +667,12 @@ export default function Player({
   const [attemptIndex, setAttemptIndex] = useState(0)
   const [retryKey, setRetryKey] = useState(0)
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [videoFit, setVideoFit] = useState<VideoFit>(() => {
+    try {
+      const saved = localStorage.getItem('nexa-tv-video-fit')
+      return saved === 'contain' || saved === 'fill' ? saved : 'cover'
+    } catch { return 'cover' }
+  })
   const [isPiP, setIsPiP] = useState(false)
   const [showControls, setShowControls] = useState(true)
   const [showSettings, setShowSettings] = useState(false)
@@ -1549,8 +1576,8 @@ export default function Player({
         </header>
 
         {/* ===== VIDEO AREA ===== */}
-        <div className={`video-wrap${isImage ? ' image-media' : ''}`} onDoubleClick={toggleFullscreen} onTouchEnd={handleVideoTouchEnd}>
-          {isImage ? <img className="player-image" src={item.url} alt={item.name} /> : <video {...videoElementProps} />}
+        <div className={`video-wrap${isImage ? ' image-media' : ''}`} data-video-fit={videoFit} onDoubleClick={toggleFullscreen} onTouchEnd={handleVideoTouchEnd}>
+          {isImage ? <img className="player-image" src={item.url} alt={item.name} /> : <video {...videoElementProps} style={{ objectFit: videoFit, '--video-fit': videoFit } as CSSProperties} />}
 
           {/* Loading Overlay */}
           {loading && (
@@ -1811,6 +1838,11 @@ export default function Player({
           selectedAudio={selectedAudio}
           onAudioChange={handleAudioChange}
           videoRef={videoRef}
+          videoFit={videoFit}
+          onVideoFitChange={fit => {
+            setVideoFit(fit)
+            try { localStorage.setItem('nexa-tv-video-fit', fit) } catch { /* Armazenamento pode estar indisponível. */ }
+          }}
         />
       </div>
     </div>
