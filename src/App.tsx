@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Tv, Film, Clapperboard, Search, Plus, Settings, Heart, Play, CalendarDays,
-  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck, RefreshCw, Puzzle, ChevronLeft, ChevronRight, Trophy, Star
+  Tv, Film, Clapperboard, Plus, Settings, Heart, Play, CalendarDays,
+  Upload, Link2, Menu, X, Radio, Trash2, MonitorPlay, ListVideo, ShieldCheck, RefreshCw, Puzzle, ChevronLeft, ChevronRight, Trophy
 } from 'lucide-react'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
@@ -24,8 +24,6 @@ import AddonsPage from './components/AddonsPage'
 import MovieDetails from './components/MovieDetails'
 
 type Page = 'home' | 'live' | 'events' | 'ondemand' | 'radio' | 'favorites' | 'settings' | 'addons' | 'search' | 'support'
-
-const APP_VERSION = 'v2.0.0'
 
 type ActiveEpisodeContext = {
   details: SeriesDetails
@@ -194,7 +192,6 @@ function releaseTvFullscreen(): void {
 
 export default function App({ legacy = false, ipadMode = false }: AppProps) {
   const [tvLayout, setTvLayout] = useState(detectTvLayout)
-  const [clockTime, setClockTime] = useState(() => new Date())
   const [page, setPage] = useState<Page>('home')
   const [selectedMovie, setSelectedMovie] = useState<MediaItem | null>(null)
   const [discovery, setDiscovery] = useState<DiscoveryData | null>(null)
@@ -337,11 +334,6 @@ export default function App({ legacy = false, ipadMode = false }: AppProps) {
       window.removeEventListener('resize', updateTvLayout)
       window.removeEventListener('orientationchange', updateTvLayout)
     }
-  }, [])
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setClockTime(new Date()), 30_000)
-    return () => window.clearInterval(timer)
   }, [])
 
   useEffect(() => {
@@ -1477,10 +1469,6 @@ export default function App({ legacy = false, ipadMode = false }: AppProps) {
       )}
     </div>
   )
-}
-
-function Stat({ icon, label, value }: { icon: React.ReactNode; label: string; value: number }) {
-  return (<div className="stat-card"><span>{icon}</span><div><b>{value.toLocaleString('pt-BR')}</b><small>{label}</small></div></div>)
 }
 
 function SectionHeading({ title, subtitle }: { title: string; subtitle: string }) {

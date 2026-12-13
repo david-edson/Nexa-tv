@@ -26,7 +26,20 @@ export default defineConfig(({ mode }) => {
     ],
     base: './',
     server: { host: '127.0.0.1', port: 5173, strictPort: true, proxy },
-    // Sem isto, `npm run preview` não encontraria o backend (/api retornaria 404).
-    preview: { proxy }
+    preview: { proxy },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-hls': ['hls.js'],
+            'vendor-mpegts': ['mpegts.js'],
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-lucide': ['lucide-react'],
+            'vendor-capacitor': ['@capacitor/core', '@capacitor/app']
+          }
+        }
+      },
+      chunkSizeWarningLimit: 600
+    }
   }
 })
