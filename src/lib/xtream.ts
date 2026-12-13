@@ -20,6 +20,37 @@ export type XtreamCatalog = {
 const BACKEND_DOWN = 'Não foi possível acessar o backend NEXA TV. Verifique a conexão e se o serviço está ativo.'
 const XTREAM_CONNECT_TIMEOUT_MS = 120000
 
+async function postXtreamCatalog(path: string, body: Record<string, unknown>, operation: 'conexão' | 'atualização'): Promise<XtreamCatalog> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), XTREAM_CONNECT_TIMEOUT_MS)
+  let response: Response
+  let data: XtreamCatalog & { error?: string }
+  try {
+    response = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    })
+    data = await response.json()
+  } catch (error) {
+    if (controller.signal.aborted || (error instanceof DOMException && error.name === 'TimeoutError')) {
+      throw new Error(`A ${operation} Xtream excedeu 2 minutos. ${operation === 'conexão' ? 'Confira o endereço e tente novamente.' : 'Tente novamente quando o provedor estiver disponível.'}`)
+    }
+    if (error instanceof SyntaxError) {
+      throw new Error(`O backend retornou uma resposta inválida ao ${operation === 'conexão' ? 'carregar' : 'atualizar'} a lista.`)
+    }
+    throw new Error(BACKEND_DOWN)
+  } finally {
+    clearTimeout(timeoutId)
+  }
+
+  if (!response.ok) {
+    throw new Error(data.error || `Falha ao ${operation === 'conexão' ? 'conectar' : 'atualizar'} a lista (HTTP ${response.status}).`)
+  }
+  return data
+}
+
 export async function connectXtream(input: XtreamCredentials, paged = false): Promise<XtreamCatalog> {
   const rawServer = input.server.trim().replace(/\/+$/, '')
   if (!rawServer) {
@@ -31,62 +62,17 @@ export async function connectXtream(input: XtreamCredentials, paged = false): Pr
     throw new Error('Preencha usuário e senha.')
   }
 
-  let response: Response
-  let data: XtreamCatalog & { error?: string }
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), XTREAM_CONNECT_TIMEOUT_MS)
-  try {
-    response = await fetch(apiUrl('/api/xtream/connect'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        server,
-        username: input.username.trim(),
-        password: input.password,
-        paged
-      }),
-      signal: controller.signal
-    })
-    data = await response.json()
-  } catch (err) {
-    if (controller.signal.aborted || (err instanceof DOMException && err.name === 'TimeoutError')) {
-      throw new Error('A conexão Xtream excedeu 2 minutos. Confira o endereço e tente novamente.')
-    }
-    if (err instanceof SyntaxError) {
-      throw new Error('O backend retornou uma resposta inválida ao carregar a lista.')
-    }
-    throw new Error(BACKEND_DOWN)
-  } finally {
-    clearTimeout(timeoutId)
-  }
-
-  if (!response.ok) {
-    throw new Error(data.error || `Falha na conexão (HTTP ${response.status}).`)
-  }
-  return data
+  return postXtreamCatalog('/api/xtream/connect', {
+    server,
+    username: input.username.trim(),
+    password: input.password,
+    paged
+  }, 'conexão')
 }
 
 export async function refreshXtreamSession(sessionId: string, paged = false): Promise<XtreamCatalog> {
   if (!/^[a-f0-9]{48}$/.test(sessionId)) throw new Error('Sessão Xtream inválida. Reconecte a lista em Minhas listas.')
-  let response: Response
-  let data: XtreamCatalog & { error?: string }
-  try {
-    response = await fetch(apiUrl(`/api/xtream/session/${encodeURIComponent(sessionId)}/refresh`), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ paged }),
-      signal: AbortSignal.timeout(XTREAM_CONNECT_TIMEOUT_MS)
-    })
-    data = await response.json()
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new Error('A atualização Xtream excedeu 2 minutos. Tente novamente quando o provedor estiver disponível.')
-    }
-    if (error instanceof SyntaxError) throw new Error('O backend retornou uma resposta inválida ao atualizar a lista.')
-    throw new Error(BACKEND_DOWN)
-  }
-  if (!response.ok) throw new Error(data.error || `Falha ao atualizar a lista (HTTP ${response.status}).`)
-  return data
+  return postXtreamCatalog(`/api/xtream/session/${encodeURIComponent(sessionId)}/refresh`, { paged }, 'atualização')
 }
 
 export async function fetchXtreamCatalogPage(
