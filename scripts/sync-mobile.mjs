@@ -11,7 +11,7 @@ const androidMobileAssetsDir = path.resolve(androidMobileDir, 'app/src/main/asse
 console.log('[mobile-sync] Copying web assets to android-mobile...')
 
 // Copy web assets to android-mobile/app/src/main/assets/public
-fs.cpSync(path.join(distDir), path.join(androidMobileAssetsDir, 'public'), { recursive: true })
+fs.cpSync(distDir, path.join(androidMobileAssetsDir, 'public'), { recursive: true })
 
 // Create capacitor.config.json for mobile
 const capacitorConfig = {
@@ -22,7 +22,30 @@ const capacitorConfig = {
     androidScheme: 'https'
   },
   android: {
-    allowMixedContent: true
+    allowMixedContent: true,
+    captureInput: true,
+    webContentsDebuggingEnabled: false,
+    initialFocus: false,
+    backgroundColor: '#080b12',
+    overrideUserAgent: 'NEXA TV Mobile'
+  },
+  plugins: {
+    SplashScreen: {
+      launchShowDuration: 2000,
+      launchAutoHide: true,
+      backgroundColor: '#080b12',
+      androidScaleType: 'CENTER_CROP',
+      showSpinner: false
+    },
+    StatusBar: {
+      style: 'dark',
+      backgroundColor: '#080b12'
+    },
+    Keyboard: {
+      resize: 'body',
+      style: 'dark',
+      resizeOnFullScreen: true
+    }
   }
 }
 
