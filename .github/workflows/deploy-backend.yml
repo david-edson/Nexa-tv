@@ -1,0 +1,125 @@
+name: Deploy Backend to Fly.io
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'Dockerfile'
+      - 'fly.toml'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy'
+        type: choice
+        options: [production, staging]
+        default: 'production'
+
+env:
+  FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+  APP_NAME: nexa-tv-api
+
+jobs:
+  deploy:
+    name: Deploy to Fly.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Fly CLI
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy to Fly.io
+        run: |
+          flyctl deploy --remote-only \
+            --app ${{ env.APP_NAME }} \
+            --region gru \
+            --vm-memory 512 \
+            --vm-cpus 1 \
+            --dockerfile Dockerfile \
+            --build-arg NODE_VERSION=22 \
+            --env PORT=8787 \
+            --env NEXA_DATA_DIR=/data \
+            --env STRICT_TLS=0 \
+            --env IPTV_USER_AGENT=IPTVSmartersPro \
+            --env TMDB_API_KEY=${{ secrets.TMDB_API_KEY }} \
+            --ha=false \
+            --auto-confirm
+
+      - name: Verify Deployment
+        run: |
+          echo "Waiting for health check..."
+          for i in {1..12}; do
+            if curl -sf "https://${{ env.APP_NAME }}.fly.dev/api/health" | grep -q '"ok":true'; then
+              echo "✅ Backend healthy!"
+              exit 0
+            fi
+            echo "Attempt $i/12 - waiting 10s..."
+            sleep 10
+          done
+          echo "❌ Health check failed"
+          exit 1
+
+      - name: Notify Success
+        if: success()
+        uses: appleboy/telegram-action@master
+        with:
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          message: |
+            ✅ **Backend Deployed to Fly.io**
+            
+            **App:** ${{ env.APP_NAME }}
+            **Region:** gru (São Paulo)
+            **URL:** https://${{ env.APP_NAME }}.fly.dev
+            **Commit:** ${{ github.sha }}
+            **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            
+            Health: https://${{ env.APP_NAME }}.fly.dev/api/health
+
+      - name: Notify Failure
+        if: failure()
+        uses: appleboy/telegram-action@master
+        with:
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          message: |
+            ❌ **Backend Deploy Failed**
+            
+            **App:** ${{ env.APP_NAME }}
+            **Commit:** ${{ github.sha }}
+            **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            
+            Check logs for details.
+
+  rollback:
+    name: Rollback on Failure
+    needs: deploy
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Fly CLI
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Rollback to Previous Release
+        run: |
+          flyctl releases --app ${{ env.APP_NAME }} --json | jq -r '.[1].version' | xargs -I {} flyctl releases rollback {} --app ${{ env.APP_NAME }} --yes
+          echo "Rolled back to previous version"
+
+      - name: Notify Rollback
+        uses: appleboy/telegram-action@master
+        with:
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          message: |
+            ⏪ **Rollback Executed**
+            
+            Backend rolled back to previous release due to deploy failure.
+            **App:** ${{ env.APP_NAME }}

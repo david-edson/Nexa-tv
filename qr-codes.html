@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NEXA TV - QR Codes & Links</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { 
+            font-family: system-ui, -apple-system, sans-serif; 
+            max-width: 100%; 
+            margin: 0; 
+            padding: 20px; 
+            background: linear-gradient(180deg, #080b12 0%, #0d1320 100%); 
+            color: #eef5fb; 
+            min-height: 100vh;
+        }
+        .container { max-width: 900px; margin: 0 auto; }
+        h1 { 
+            color: #28b4ff; 
+            text-align: center; 
+            margin-bottom: 8px;
+            font-size: clamp(24px, 5vw, 36px);
+        }
+        .subtitle { 
+            text-align: center; 
+            color: #8da3b8; 
+            margin-bottom: 32px;
+            font-size: 14px;
+        }
+        .subtitle code { 
+            background: #111827; 
+            padding: 2px 6px; 
+            border-radius: 4px; 
+            color: #28b4ff;
+        }
+        .section { margin-bottom: 40px; }
+        .section h2 { 
+            color: #28b4ff; 
+            font-size: 18px; 
+            margin-bottom: 16px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .grid { 
+            display: grid; 
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); 
+            gap: 16px; 
+        }
+        .card { 
+            background: #111827; 
+            border-radius: 12px; 
+            padding: 16px; 
+            text-align: center; 
+            border: 1px solid #1f2a3a;
+            transition: transform 0.2s, border-color 0.2s;
+        }
+        .card:hover { 
+            transform: translateY(-2px); 
+            border-color: #28b4ff; 
+        }
+        .qr-img { 
+            width: 100%; 
+            max-width: 220px; 
+            aspect-ratio: 1/1; 
+            image-rendering: pixelated; 
+            border: 2px solid #28b4ff; 
+            border-radius: 8px; 
+            margin-bottom: 12px;
+            background: white;
+        }
+        .card h3 { 
+            margin: 8px 0 4px; 
+            font-size: 14px; 
+            color: #28b4ff; 
+            font-weight: 600;
+        }
+        .card .url { 
+            color: #8da3b8; 
+            font-size: 11px; 
+            word-break: break-all; 
+            text-decoration: none; 
+            display: block;
+            margin-bottom: 8px;
+        }
+        .card .url:hover { color: #28b4ff; }
+        .btn { 
+            display: inline-block; 
+            padding: 10px 16px; 
+            background: #28b4ff; 
+            color: #080b12; 
+            border-radius: 8px; 
+            text-decoration: none; 
+            font-weight: 600; 
+            font-size: 13px;
+            border: none;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .btn:hover { background: #1ea8e8; }
+        .btn.secondary { background: #1f2a3a; color: #eef5fb; }
+        .btn.secondary:hover { background: #2a3f52; }
+        .btn-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+        .badge { 
+            display: inline-block; 
+            padding: 2px 8px; 
+            background: #28b4ff; 
+            color: #080b12; 
+            border-radius: 999px; 
+            font-size: 10px; 
+            font-weight: 700;
+            margin-left: 8px;
+        }
+        .footer { 
+            text-align: center; 
+            color: #6b7d8d; 
+            font-size: 12px; 
+            margin-top: 40px; 
+            padding-top: 20px; 
+            border-top: 1px solid #1f2a3a;
+        }
+        .footer a { color: #28b4ff; text-decoration: none; }
+        .copy-btn { 
+            background: #1f2a3a; 
+            color: #8da3b8; 
+            border: 1px solid #2a3f52; 
+            padding: 6px 10px; 
+            border-radius: 6px; 
+            font-size: 11px; 
+            cursor: pointer;
+            margin-top: 4px;
+            width: 100%;
+        }
+        .copy-btn:hover { background: #2a3f52; color: #28b4ff; }
+        .toast { 
+            position: fixed; 
+            bottom: 20px; 
+            left: 50%; 
+            transform: translateX(-50%) translateY(100px); 
+            background: #28b4ff; 
+            color: #080b12; 
+            padding: 12px 24px; 
+            border-radius: 8px; 
+            font-weight: 600;
+            opacity: 0;
+            transition: all 0.3s;
+            z-index: 9999;
+        }
+        .toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>📱 NEXA TV</h1>
+        <p class="subtitle">
+            Backend: <code id="backendUrl">https://nexa-tv-api.fly.dev</code><br>
+            Repo: <code id="repoUrl">github.com/SEU_USUARIO/Nexa-tv-main</code>
+        </p>
+
+        <!-- Configuração rápida -->
+        <div class="section" style="background:#111827;border:1px solid #1f2a3a;border-radius:12px;padding:16px;margin-bottom:24px">
+            <h3 style="margin:0 0 12px;color:#28b4ff;font-size:14px">⚙️ Configurar URLs</h3>
+            <div style="display:flex;flex-direction:column;gap:8px;max-width:500px;margin:0 auto">
+                <input type="text" id="inputBackend" placeholder="Backend URL (ex: https://nexa-tv-api.fly.dev)" value="https://nexa-tv-api.fly.dev" style="padding:10px;border-radius:8px;border:1px solid #2a3f52;background:#080b12;color:#eef5fb;font-size:13px">
+                <input type="text" id="inputRepo" placeholder="GitHub Repo (ex: seu-usuario/Nexa-tv-main)" value="SEU_USUARIO/Nexa-tv-main" style="padding:10px;border-radius:8px;border:1px solid #2a3f52;background:#080b12;color:#eef5fb;font-size:13px">
+                <input type="text" id="inputTag" placeholder="Tag Release (ex: v2.1.0)" value="v2.1.0" style="padding:10px;border-radius:8px;border:1px solid #2a3f52;background:#080b12;color:#eef5fb;font-size:13px">
+                <button class="btn" onclick="applyConfig()">Aplicar e Gerar QR Codes</button>
+            </div>
+        </div>
+
+        <!-- APKs Release -->
+        <div class="section" id="sectionApks">
+            <h2>📦 APKs Release (Instalação Direta)</h2>
+            <div class="grid" id="gridApks"></div>
+        </div>
+
+        <!-- Versões Web -->
+        <div class="section" id="sectionWeb">
+            <h2>🌐 Versões Web (Abre no Navegador)</h2>
+            <div class="grid" id="gridWeb"></div>
+        </div>
+
+        <!-- GitHub Actions / Releases -->
+        <div class="section" id="sectionGh">
+            <h2>🔧 GitHub Actions & Releases</h2>
+            <div class="grid" id="gridGh"></div>
+        </div>
+
+        <!-- Backend API -->
+        <div class="section" id="sectionApi">
+            <h2>🔧 Backend API</h2>
+            <div class="grid" id="gridApi"></div>
+        </div>
+
+        <div class="footer">
+            <p>NEXA TV — Player IPTV (React + Vite + Capacitor)</p>
+            <p>
+                <a id="linkActions" href="#" target="_blank">Ver Actions</a> • 
+                <a id="linkReleases" href="#" target="_blank">Ver Releases</a> • 
+                <a href="https://github.com/SEU_USUARIO/Nexa-tv-main" target="_blank">Código Fonte</a>
+            </p>
+        </div>
+    </div>
+
+    <div class="toast" id="toast">Copiado!</div>
+
+    <script>
+        // Configuração padrão
+        const CONFIG = {
+            backend: 'https://nexa-tv-api.fly.dev',
+            repo: 'SEU_USUARIO/Nexa-tv-main',
+            tag: 'v2.1.0'
+        };
+
+        // Gera URL do QR code via api.qrserver.com
+        function qrUrl(data) {
+            return 'https://api.qrserver.com/v1/create-qr-code/?size=300x300&ecc=M&data=' + encodeURIComponent(data);
+        }
+
+        // Cria card HTML
+        function createCard(title, url, badge = null, isApk = false) {
+            const badgeHtml = badge ? `<span class="badge">${badge}</span>` : '';
+            const btnText = isApk ? 'Baixar APK' : 'Abrir';
+            const btnClass = isApk ? '' : 'secondary';
+            return `
+                <div class="card">
+                    <img class="qr-img" src="${qrUrl(url)}" alt="${title} QR Code" loading="lazy">
+                    <h3>${title} ${badgeHtml}</h3>
+                    <a class="url" href="${url}" target="_blank" rel="noopener">${url}</a>
+                    <div class="btn-row">
+                        <button class="btn ${btnClass}" onclick="window.open('${url}', '_blank')">${btnText}</button>
+                        <button class="copy-btn" onclick="copyUrl('${url.replace(/'/g, "\\'")}')">Copiar link</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Renderiza todas as seções
+        function renderAll() {
+            const b = CONFIG.backend.replace(/\/+$/, '');
+            const r = CONFIG.repo;
+            const t = CONFIG.tag;
+            const ghBase = `https://github.com/${r}`;
+
+            // Atualiza header
+            document.getElementById('backendUrl').textContent = b;
+            document.getElementById('repoUrl').textContent = `github.com/${r}`;
+            document.getElementById('linkActions').href = `${ghBase}/actions`;
+            document.getElementById('linkReleases').href = `${ghBase}/releases`;
+
+            // APKs Release
+            document.getElementById('gridApks').innerHTML = `
+                ${createCard('Mobile APK', `${ghBase}/releases/download/${t}/nexa-tv-mobile-release-${t}.apk`, 'Android 7+', true)}
+                ${createCard('TV Modern APK', `${ghBase}/releases/download/${t}/nexa-tv-tv-modern-release-${t}.apk`, 'Android TV 7+', true)}
+            `;
+
+            // Versões Web
+            document.getElementById('gridWeb').innerHTML = `
+                ${createCard('Web Principal', b + '/', 'Todas telas')}
+                ${createCard('TV Legacy', b + '/tv-legacy/', 'TV Antiga / Android 5+')}
+                ${createCard('TV Lite', b + '/tv-lite/', 'Leve / Baixa RAM')}
+                ${createCard('iPad / Tablet', b + '/tv-ipad/', 'Tablets iOS/Safari')}
+            `;
+
+            // GitHub
+            document.getElementById('gridGh').innerHTML = `
+                ${createCard('Actions (Debug)', `${ghBase}/actions/workflows/build-apks-debug.yml`, 'Build automático main')}
+                ${createCard('Release Latest', `${ghBase}/releases/latest`, 'Última versão')}
+                ${createCard(`Release ${t}`, `${ghBase}/releases/tag/${t}`, 'Versão específica')}
+            `;
+
+            // Backend API
+            document.getElementById('gridApi').innerHTML = `
+                ${createCard('Health Check', `${b}/api/health`, 'Status do servidor')}
+                ${createCard('Discovery', `${b}/api/discovery/today`, 'Eventos do dia')}
+                ${createCard('Rádios', `${b}/api/radio/stations`, 'Rádios públicas BR')}
+            `;
+        }
+
+        // Aplica config dos inputs
+        function applyConfig() {
+            CONFIG.backend = document.getElementById('inputBackend').value.trim() || CONFIG.backend;
+            CONFIG.repo = document.getElementById('inputRepo').value.trim() || CONFIG.repo;
+            CONFIG.tag = document.getElementById('inputTag').value.trim() || CONFIG.tag;
+            renderAll();
+            showToast('Configuração aplicada!');
+        }
+
+        // Copia URL
+        function copyUrl(url) {
+            navigator.clipboard.writeText(url).then(() => showToast('Link copiado!'));
+        }
+
+        // Toast
+        function showToast(msg) {
+            const t = document.getElementById('toast');
+            t.textContent = msg;
+            t.classList.add('show');
+            setTimeout(() => t.classList.remove('show'), 2000);
+        }
+
+        // Enter nos inputs
+        ['inputBackend', 'inputRepo', 'inputTag'].forEach(id => {
+            document.getElementById(id).addEventListener('keypress', e => {
+                if (e.key === 'Enter') applyConfig();
+            });
+        });
+
+        // Inicializa
+        renderAll();
+    </script>
+</body>
+</html>

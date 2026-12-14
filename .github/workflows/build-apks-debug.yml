@@ -1,0 +1,126 @@
+name: Build Debug APKs (on push to main)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'Backend URL'
+        required: true
+        default: 'https://nexa-tv-api.fly.dev'
+
+env:
+  NODE_VERSION: '22'
+  JAVA_VERSION: '17'
+  API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://nexa-tv-api.fly.dev' }}
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+  DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+
+jobs:
+  build:
+    name: Build Debug APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        env:
+          VITE_API_BASE_URL: ${{ env.API_BASE_URL }}
+        run: npm run build:app
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          ndk-version: r27b
+          build-tools-version: 34.0.0
+
+      - name: Build Mobile Debug APK
+        run: |
+          npm run android:sync:mobile
+          cd android-mobile
+          ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+      - name: Build TV Modern Debug APK
+        run: |
+          npm run android:sync:tv-modern
+          cd android-tv-modern
+          ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+      - name: Upload Debug APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-debug-apks-${{ github.sha }}
+          path: |
+            android-mobile/app/build/outputs/apk/debug/app-debug.apk
+            android-tv-modern/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          echo "## ✅ Debug APKs built" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| APK | Tamanho |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|---------|" >> $GITHUB_STEP_SUMMARY
+          for apk in android-mobile/app/build/outputs/apk/debug/app-debug.apk android-tv-modern/app/build/outputs/apk/debug/app-debug.apk; do
+            size=$(du -h "$apk" | cut -f1)
+            name=$(basename "$(dirname "$(dirname "$apk")")")
+            echo "| $name | $size |" >> $GITHUB_STEP_SUMMARY
+          done
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Backend:** ${{ env.API_BASE_URL }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit:** ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Baixe os artifacts na aba **Artifacts** desta run." >> $GITHUB_STEP_SUMMARY
+
+  notify:
+    name: Notify (Telegram/Discord)
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram
+        if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        uses: appleboy/telegram-action@master
+        with:
+          to: ${{ env.TELEGRAM_CHAT_ID }}
+          token: ${{ env.TELEGRAM_BOT_TOKEN }}
+          message: |
+            ${{ job.status == 'success' && '✅' || '❌' }} **NEXA TV Debug Build ${{ job.status }}**
+            
+            **Branch:** ${{ github.ref_name }}
+            **Commit:** ${{ github.sha }}
+            **Backend:** ${{ env.API_BASE_URL }}
+            **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            
+            ${{ job.status == 'success' && '📦 Debug APKs nos Artifacts (14 dias).' || 'Verifique os logs.' }}
+
+      - name: Send Discord
+        if: env.DISCORD_WEBHOOK_URL != ''
+        uses: Ilshidur/action-discord@master
+        env:
+          DISCORD_WEBHOOK_URL: ${{ env.DISCORD_WEBHOOK_URL }}
+        with:
+          args: |
+            ${{ job.status == 'success' && '✅ Debug build OK' || '❌ Debug build falhou' }} — NEXA TV ${{ github.ref_name }}
+            **Backend:** ${{ env.API_BASE_URL }}
+            **Commit:** ${{ github.sha }}
+            **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

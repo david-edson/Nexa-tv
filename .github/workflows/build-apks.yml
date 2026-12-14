@@ -1,0 +1,294 @@
+name: Build APKs (Mobile + TV Modern)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'Backend URL (ex: https://nexa-tv-api.fly.dev)'
+        required: true
+        default: 'https://nexa-tv-api.fly.dev'
+      build_mobile:
+        description: 'Build mobile APK'
+        type: boolean
+        default: true
+      build_tv_modern:
+        description: 'Build TV Modern APK'
+        type: boolean
+        default: true
+
+env:
+  NODE_VERSION: '22'
+  JAVA_VERSION: '17'
+  ANDROID_SDK_ROOT: '/usr/local/lib/android/sdk'
+  # Notificações (configure no GitHub Settings → Secrets)
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+  DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+
+jobs:
+  build-web:
+    name: Build Web Assets
+    runs-on: ubuntu-latest
+    outputs:
+      dist_hash: ${{ steps.hash.outputs.hash }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web (injects VITE_API_BASE_URL)
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://nexa-tv-api.fly.dev' }}
+        run: npm run build:app
+
+      - name: Hash dist for cache key
+        id: hash
+        run: echo "hash=$(find dist -type f -exec sha256sum {} + | sha256sum | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ steps.hash.outputs.hash }}
+          path: dist/
+          retention-days: 7
+
+  build-mobile:
+    name: Build Mobile APK
+    needs: build-web
+    if: ${{ github.event.inputs.build_mobile != 'false' && (github.event_name != 'workflow_dispatch' || github.event.inputs.build_mobile == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download dist
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ needs.build-web.outputs.dist_hash }}
+          path: dist/
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          ndk-version: r27b
+          build-tools-version: 34.0.0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync Capacitor (mobile)
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://nexa-tv-api.fly.dev' }}
+        run: |
+          npm run android:sync:mobile
+
+      - name: Build Mobile APK (debug)
+        run: |
+          cd android-mobile
+          ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+      - name: Upload Mobile APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-mobile-debug-${{ github.sha }}
+          path: android-mobile/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Build Mobile APK (release) - only on tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cd android-mobile
+          ./gradlew assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+      - name: Upload Mobile APK (release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-mobile-release-${{ github.ref_name }}
+          path: android-mobile/app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 90
+
+  build-tv-modern:
+    name: Build TV Modern APK
+    needs: build-web
+    if: ${{ github.event.inputs.build_tv_modern != 'false' && (github.event_name != 'workflow_dispatch' || github.event.inputs.build_tv_modern == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download dist
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ needs.build-web.outputs.dist_hash }}
+          path: dist/
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          ndk-version: r27b
+          build-tools-version: 34.0.0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync Capacitor (tv-modern)
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || 'https://nexa-tv-api.fly.dev' }}
+        run: |
+          npm run android:sync:tv-modern
+
+      - name: Build TV Modern APK (debug)
+        run: |
+          cd android-tv-modern
+          ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+      - name: Upload TV Modern APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-tv-modern-debug-${{ github.sha }}
+          path: android-tv-modern/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Build TV Modern APK (release) - only on tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cd android-tv-modern
+          ./gradlew assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+      - name: Upload TV Modern APK (release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-tv-modern-release-${{ github.ref_name }}
+          path: android-tv-modern/app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 90
+
+  create-release:
+    name: Create GitHub Release
+    needs: [build-mobile, build-tv-modern]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all APKs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nexa-tv-*-release-${{ github.ref_name }}
+          path: release-apks/
+          merge-multiple: true
+
+      - name: List files
+        run: ls -la release-apks/
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: NEXA TV ${{ github.ref_name }}
+          body: |
+            ## 📱 NEXA TV ${{ github.ref_name }}
+            
+            **Backend:** ${{ github.event.inputs.api_base_url || 'https://nexa-tv-api.fly.dev' }}
+            
+            ### APKs incluídos:
+            - `nexa-tv-mobile-release-${{ github.ref_name }}.apk` — Celular Android 7+
+            - `nexa-tv-tv-modern-release-${{ github.ref_name }}.apk` — TV Box Android 7+ (Leanback)
+            
+            ### Como instalar:
+            1. Baixe o APK correspondente ao seu dispositivo
+            2. Ative "Fontes desconhecidas" nas configurações
+            3. Instale e abra
+            4. Configure sua lista Xtream ou M3U em **Ajustes → Minhas listas**
+            
+            ### Funciona em qualquer rede:
+            O app conecta diretamente no backend na nuvem (Fly.io/Railway/Render).
+            Não precisa do PC ligado na mesma Wi-Fi.
+            
+            ---
+            *Build automático via GitHub Actions*
+          files: |
+            release-apks/*.apk
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+
+  notify:
+    name: Notify (Telegram/Discord)
+    needs: [build-mobile, build-tv-modern, create-release]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine status
+        id: status
+        run: |
+          echo "status=${{ job.status }}" >> $GITHUB_OUTPUT
+          echo "ref=${{ github.ref_name }}" >> $GITHUB_OUTPUT
+          echo "sha=${{ github.sha }}" >> $GITHUB_OUTPUT
+          echo "url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> $GITHUB_OUTPUT
+
+      - name: Send Telegram notification
+        if: env.TELEGRAM_BOT_TOKEN != '' && env.TELEGRAM_CHAT_ID != ''
+        uses: appleboy/telegram-action@master
+        with:
+          to: ${{ env.TELEGRAM_CHAT_ID }}
+          token: ${{ env.TELEGRAM_BOT_TOKEN }}
+          message: |
+            ${{ job.status == 'success' && '✅' || '❌' }} **NEXA TV Build ${{ steps.status.outputs.status }}**
+            
+            **Ref:** ${{ steps.status.outputs.ref }}
+            **Commit:** ${{ steps.status.outputs.sha }}
+            **Backend:** ${{ github.event.inputs.api_base_url || 'https://nexa-tv-api.fly.dev' }}
+            **Run:** ${{ steps.status.outputs.url }}
+            
+            ${{ job.status == 'success' && 'APKs prontos para download nos Artifacts ou Release.' || 'Verifique os logs para detalhes do erro.' }}
+
+      - name: Send Discord notification
+        if: env.DISCORD_WEBHOOK_URL != ''
+        uses: Ilshidur/action-discord@master
+        env:
+          DISCORD_WEBHOOK_URL: ${{ env.DISCORD_WEBHOOK_URL }}
+        with:
+          args: |
+            ${{ job.status == 'success' && '✅ Build concluído' || '❌ Build falhou' }} — NEXA TV ${{ steps.status.outputs.ref }}
+            **Backend:** ${{ github.event.inputs.api_base_url || 'https://nexa-tv-api.fly.dev' }}
+            **Commit:** ${{ steps.status.outputs.sha }}
+            **Run:** ${{ steps.status.outputs.url }}
+            ${{ job.status == 'success' && '\n📦 APKs disponíveis nos Artifacts / GitHub Release.' || '' }}

@@ -1,0 +1,45 @@
+# NEXA TV Backend - Fly.io config
+# Deploy: fly deploy
+# Logs: fly logs
+# Status: fly status
+
+app = "nexa-tv-api"
+primary_region = "gru"  # São Paulo (baixa latência BR)
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8787"
+  NEXA_DATA_DIR = "/data"
+  STRICT_TLS = "0"
+  IPTV_USER_AGENT = "IPTVSmartersPro"
+  # TMDB_API_KEY = "sua_chave_aqui"  # Descomente para Eventos/TMDB
+
+[mounts]
+  source = "nexa_data"
+  destination = "/data"
+
+# Auto start/stop para economizar créditos (grátis: 3 VMs shared-cpu-1x)
+[[services]]
+  internal_port = 8787
+  protocol = "tcp"
+  auto_stop_machines = true
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+# Recursos modestos (grátis no plano Hobby)
+[processes]
+  app = "node server/index.mjs"
+
+[vm]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

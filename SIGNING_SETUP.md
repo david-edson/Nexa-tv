@@ -1,152 +1,107 @@
-# 📋 Configuração Completa de Assinatura (Code Signing)
+# Assinatura de Release (Play Store / Distribuição)
 
-## ✅ Checklist de Secrets no GitHub
-
-Vá em: **Settings → Secrets and variables → Actions → New repository secret**
-
-| Secret | Obrigatório | Onde obter | Exemplo |
-|--------|-------------|------------|---------|
-| `APPLE_TEAM_ID` | iOS | [developer.apple.com/account](https://developer.apple.com/account/#/membership) | `ABC123DEFG` |
-| `APPLE_CERTIFICATE` | iOS | `base64 -i Certificates.p12 \| pbcopy` | `MIIJ...` (base64) |
-| `APPLE_CERTIFICATE_PASSWORD` | iOS | Senha do `.p12` | `minhasenha123` |
-| `APPLE_PROVISIONING_PROFILE` | iOS | `base64 -i Profile.mobileprovision \| pbcopy` | `MIIJ...` (base64) |
+APKs de release **precisam ser assinados** para instalação em dispositivos sem "Fontes desconhecidas" e para publicar na Play Store.
 
 ---
 
-## 🍎 iOS - Gerar Certificado e Profile
+## 1. Gerar Keystore (uma vez)
 
-### 1. Certificado (.p12)
 ```bash
-# No Mac: Keychain Access → My Certificates → Right-click → Export
-# Salva como: Certificates.p12 (marca "Private Key")
-# Define senha: ex: "minhasenha123"
+keytool -genkeypair \
+  -alias nexa-tv \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000 \
+  -keystore nexa-tv-release.keystore \
+  -storepass SUA_SENHA_FORTE \
+  -keypass SUA_SENHA_FORTE \
+  -dname "CN=NEXA TV, OU=Mobile, O=NEXA TV, L=Sao Paulo, ST=SP, C=BR"
 ```
 
-### 2. Provisioning Profile
-```bash
-# Apple Developer → Certificates, Identifiers & Profiles → Profiles
-# + → iOS App Development (ou Distribution para Ad-Hoc/App Store)
-# App ID: com.nexatv.app
-# Seleciona certificado criado acima
-# Baixa: Profile.mobileprovision
-```
-
-### 3. Converter para Base64
-```bash
-# Terminal no Mac:
-base64 -i Certificates.p12 | pbcopy
-# Cole no secret: APPLE_CERTIFICATE
-
-base64 -i Profile.mobileprovision | pbcopy
-# Cole no secret: APPLE_PROVISIONING_PROFILE
-```
+**Guarde este arquivo e as senhas com segurança!** Perder = não consegue atualizar o app na Play Store.
 
 ---
 
-## 🪟 Windows - Assinatura (Opcional)
+## 2. Configurar no GitHub (Secrets)
 
-Para assinar o `.exe` (evita "Windows protected your PC"):
+No repo GitHub → **Settings → Secrets and variables → Actions → New repository secret**:
 
-| Secret | Como obter |
-|--------|------------|
-| `WINDOWS_CERTIFICATE` | `base64 -i cert.pfx \| pbcopy` (certificado EV ou Standard da Microsoft/sectigo) |
-| `WINDOWS_CERTIFICATE_PASSWORD` | Senha do `.pfx` |
+| Name | Value |
+|---|---|
+| `KEYSTORE_BASE64` | `cat nexa-tv-release.keystore \| base64 -w0` |
+| `KEYSTORE_PASSWORD` | `SUA_SENHA_FORTE` |
+| `KEY_ALIAS` | `nexa-tv` |
+| `KEY_PASSWORD` | `SUA_SENHA_FORTE` |
 
-**Workflow já suporta** - adicione no `build-windows.yml`:
+---
+
+## 3. Adicionar step de assinatura no workflow
+
+Edite `.github/workflows/build-apks.yml` na seção `build-mobile` e `build-tv-modern` (antes do upload de release):
+
 ```yaml
-env:
-  CSC_LINK: ${{ secrets.WINDOWS_CERTIFICATE }}
-  CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      - name: Sign Release APK (mobile)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: r0adkll/sign-android-release@v1
+        id: sign_mobile
+        with:
+          releaseDirectory: android-mobile/app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.KEYSTORE_BASE64 }}
+          alias: ${{ secrets.KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+      
+      - name: Upload Signed Mobile APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-mobile-release-${{ github.ref_name }}
+          path: ${{ steps.sign_mobile.outputs.signedReleaseFile }}
+          retention-days: 90
+```
+
+Repita para `android-tv-modern` (mude `releaseDirectory`).
+
+---
+
+## 4. Configurar Gradle (opcional, para builds locais)
+
+`android-mobile/app/build.gradle` (ou `android-tv-modern/app/build.gradle`):
+
+```gradle
+android {
+    ...
+    signingConfigs {
+        release {
+            storeFile file("../nexa-tv-release.keystore")
+            storePassword System.getenv("KEYSTORE_PASSWORD") ?: "debug"
+            keyAlias System.getenv("KEY_ALIAS") ?: "nexa-tv"
+            keyPassword System.getenv("KEY_PASSWORD") ?: "debug"
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
 ```
 
 ---
 
-## 🤖 Android - Assinatura (Release)
-
-Para Play Store / distribuição oficial:
+## 5. Verificar assinatura
 
 ```bash
-# Gerar keystore:
-keytool -genkey -v -keystore nexa-tv-release.keystore -alias nexa-tv -keyalg RSA -keysize 2048 -validity 10000
-```
-
-| Secret | Valor |
-|--------|-------|
-| `ANDROID_KEYSTORE` | `base64 -i nexa-tv-release.keystore \| pbcopy` |
-| `ANDROID_KEYSTORE_PASSWORD` | Senha do keystore |
-| `ANDROID_KEY_ALIAS` | `nexa-tv` |
-| `ANDROID_KEY_PASSWORD` | Senha da chave |
-
-**No `build-apk.yml`**, adicione antes do `gradlew assembleRelease`:
-```yaml
-- name: Decode Keystore
-  run: echo "$ANDROID_KEYSTORE" | base64 --decode > android/keystore.jks
-- name: Set Gradle Properties
-  run: |
-    echo "storeFile=../keystore.jks" >> android/keystore.properties
-    echo "storePassword=$ANDROID_KEYSTORE_PASSWORD" >> android/keystore.properties
-    echo "keyAlias=$ANDROID_KEY_ALIAS" >> android/keystore.properties
-    echo "keyPassword=$ANDROID_KEY_PASSWORD" >> android/keystore.properties
+apksigner verify --print-certs android-mobile/app/build/outputs/apk/release/app-release.apk
 ```
 
 ---
 
-## 🔄 Fluxo Completo
+## ⚠️ Importante
 
-```bash
-# 1. Configurar TODOS os secrets no GitHub (acima)
-
-# 2. Atualizar exportOptions.plist para App Store (se quiser TestFlight):
-# method: "app-store"  (em vez de "development")
-
-# 3. Criar tag e push:
-git tag v1.0.2
-git push --tags
-
-# 4. GitHub Actions roda 4 workflows paralelos:
-#    ├─ build-apk.yml      → 2 APKs (TV Box + Mobile)
-#    ├─ build-windows.yml  → Installer + Portable (.exe)
-#    ├─ build-ios.yml      → IPA assinado
-#    └─ build-apps.yml     → Web builds
-
-# 5. Release automática em:
-#    https://github.com/david-edson/Nexa-tv/releases/tag/v1.0.2
-```
-
----
-
-## 📱 Tipos de Build iOS
-
-| `method` no exportOptions.plist | Uso | Profile necessário |
-|----------------------------------|-----|-------------------|
-| `development` | Testes internos (até 100 devices) | iOS App Development |
-| `ad-hoc` | Distribuição interna (até 100 devices) | Ad Hoc |
-| `app-store` | TestFlight / App Store | App Store Distribution |
-| `enterprise` | Distribuição empresarial | Enterprise |
-
-**Para TestFlight:** Use `app-store` + profile **App Store Distribution**.
-
----
-
-## ⚠️ Problemas Comuns
-
-| Erro | Solução |
-|------|---------|
-| `No signing certificate found` | Verifique `APPLE_CERTIFICATE` e senha |
-| `Provisioning profile doesn't match` | Bundle ID deve ser `com.nexatv.app` no profile |
-| `Team ID mismatch` | `APPLE_TEAM_ID` deve ser o mesmo do certificado |
-| `Certificate expired` | Renove no Apple Developer e gere novo `.p12` |
-| `IPA não instala no iPhone` | Use `development` ou `ad-hoc` + adicione UDID do device no profile |
-
----
-
-## 🎯 Status Atual
-
-| Plataforma | Assinatura | Secrets Configurados |
-|------------|------------|---------------------|
-| Android (TV Box) | Debug | ❌ (precisa keystore para Release) |
-| Android (Mobile) | Debug | ❌ (precisa keystore para Release) |
-| Windows | Não assinado | ❌ (precisa cert EV para assinar) |
-| iOS | **Configurado para secrets** | ✅ Workflow pronto - **falta adicionar secrets** |
-
-**Próximo passo:** Adicione os 4 secrets iOS no GitHub e rode `git tag v1.0.2 && git push --tags`
+- **Debug APKs** (do workflow `build-apks-debug.yml`) são assinados com chave de debug do Android Studio — funcionam para teste, mas **não servem para Play Store**
+- **Release APKs** precisam da assinatura acima
+- Mantenha o keystore em backup seguro (Google Drive criptografado, 1Password, etc.)
+- Use a **mesma chave** para Mobile e TV Modern se quiser que sejam tratados como mesmo app (package name diferente evita conflito)

@@ -192,6 +192,7 @@ function releaseTvFullscreen(): void {
 
 export default function App({ legacy = false, ipadMode = false }: AppProps) {
   const [tvLayout, setTvLayout] = useState(detectTvLayout)
+  const [appReady, setAppReady] = useState(legacy || ipadMode)
   const [page, setPage] = useState<Page>('home')
   const [selectedMovie, setSelectedMovie] = useState<MediaItem | null>(null)
   const [discovery, setDiscovery] = useState<DiscoveryData | null>(null)
@@ -1132,9 +1133,11 @@ export default function App({ legacy = false, ipadMode = false }: AppProps) {
 
   return (
     <div className={`app-shell${legacy || ipadMode ? ' app-shell--legacy' : ''}${tvLayout ? ' app-shell--tv' : ''}`}>
-      {!legacy && !ipadMode && <StartupSplash />}
-      <main className="main-content">
-        <header className="topbar">
+      {!legacy && !ipadMode && <StartupSplash onReady={() => setAppReady(true)} legacy={legacy} ipadMode={ipadMode} />}
+      {appReady && (
+        <>
+          <main className="main-content">
+          <header className="topbar">
           <div className="brand"></div>
           <button className="mobile-menu icon-btn" onClick={() => setMobileMenu(value => !value)} aria-label={mobileMenu ? 'Fechar menu' : 'Abrir menu'}>{mobileMenu ? <X /> : <Menu />}</button>
           <div className={`search-box top-search${mobileSearchOpen ? ' mobile-search-expanded' : ''}`}>
@@ -1473,6 +1476,8 @@ export default function App({ legacy = false, ipadMode = false }: AppProps) {
           onUpdate={updateProfile}
           onRemove={removeProfile}
         />
+      )}
+        </>
       )}
     </div>
   )
