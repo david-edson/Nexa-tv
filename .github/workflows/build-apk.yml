@@ -1,4 +1,4 @@
-name: Build Android TV APK
+name: Build Android APKs (Mobile + TV Box)
 
 on:
   push:
@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build APK (Android 6+ TV/TV Box)
+  build-tvbox:
+    name: Build TV Box APK (Android 6+)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -32,38 +32,110 @@ jobs:
       - name: Install dependencies
         run: npm ci --include=dev
 
-      - name: Build Android (legacy for Android 6+)
+      - name: Build Android TV (legacy for Android 6+)
         run: npm run build:android
         env:
           VITE_API_BASE_URL: https://nexa-tv.onrender.com
 
-      - name: Capacitor Sync Android
+      - name: Capacitor Sync Android (TV)
         run: npx cap sync android
 
-      - name: Build Debug APK
+      - name: Build Debug APK (TV Box)
         run: cd android && ./gradlew assembleDebug
 
-      - name: Upload APK artifact
+      - name: Upload TV Box APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: nexa-tv-android-tvbox-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
 
-      - name: Create Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/')
+  build-mobile:
+    name: Build Mobile APK (Android 6+)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci --include=dev
+
+      - name: Build Android Mobile (standard)
+        run: npm run build:android:mobile
+        env:
+          VITE_API_BASE_URL: https://nexa-tv.onrender.com
+
+      - name: Capacitor Sync Android (Mobile)
+        run: node scripts/sync-mobile.mjs
+
+      - name: Build Debug APK (Mobile)
+        run: cd android-mobile && ./gradlew assembleDebug
+
+      - name: Upload Mobile APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-android-mobile-debug
+          path: android-mobile/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+  release:
+    name: Create Release (on tag)
+    needs: [build-tvbox, build-mobile]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download TV Box APK
+        uses: actions/download-artifact@v4
+        with:
+          name: nexa-tv-android-tvbox-debug
+          path: artifacts/tvbox
+
+      - name: Download Mobile APK
+        uses: actions/download-artifact@v4
+        with:
+          name: nexa-tv-android-mobile-debug
+          path: artifacts/mobile
+
+      - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: android/app/build/outputs/apk/debug/app-debug.apk
-          name: NEXA TV Android TV APK ${{ github.ref_name }}
+          files: |
+            artifacts/tvbox/app-debug.apk
+            artifacts/mobile/app-debug.apk
+          name: NEXA TV Android APKs ${{ github.ref_name }}
           body: |
-            APK para Android TV / TV Box (Android 6.0+ / API 23+)
+            ## NEXA TV Android APKs
             
+            ### 📺 TV Box / Android TV (nexa-tv-android-tvbox-debug.apk)
             - minSdkVersion: 23 (Android 6.0 Marshmallow)
             - targetSdkVersion: 35
-            - Supports Leanback launcher (TV home screen)
-            - Spatial navigation (D-pad/remote control)
-            - Legacy build with polyfills for older WebViews
+            - **Leanback Launcher** - aparece na home da TV
+            - Navegação espacial (D-pad/controle remoto)
+            - Build legacy com polyfills para WebViews antigas (Android 6-9)
+            
+            ### 📱 Mobile / Smartphone (nexa-tv-android-mobile-debug.apk)
+            - minSdkVersion: 23 (Android 6.0 Marshmallow)
+            - targetSdkVersion: 35
+            - Launcher padrão mobile
+            - Build padrão (sem polyfills legacy)
+            - Otimizado para toque
 
           draft: false
           prerelease: false
