@@ -1,4 +1,4 @@
-name: Build Android APKs (Mobile + TV Box)
+name: Build Android APKs (3 Variants)
 
 on:
   push:
@@ -16,8 +16,8 @@ env:
   ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
 jobs:
-  build-tvbox:
-    name: Build TV Box APK (Android 6+)
+  build-tvbox-legacy:
+    name: Build TV Box Legacy APK (Android 6+)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -44,10 +44,10 @@ jobs:
         env:
           VITE_API_BASE_URL: https://nexa-tv.onrender.com
 
-      - name: Capacitor Sync Android (TV)
+      - name: Capacitor Sync Android (TV Legacy)
         run: npx cap sync android
 
-      - name: Decode Keystore (TV)
+      - name: Decode Keystore (TV Legacy)
         if: env.ANDROID_KEYSTORE != ''
         run: |
           echo "$ANDROID_KEYSTORE" | base64 --decode > android/keystore.jks
@@ -58,7 +58,7 @@ jobs:
           keyPassword=$ANDROID_KEY_PASSWORD
           EOF
 
-      - name: Build APK (TV Box)
+      - name: Build APK (TV Box Legacy)
         run: |
           cd android
           if [ -n "$ANDROID_KEYSTORE" ]; then
@@ -67,15 +67,15 @@ jobs:
             ./gradlew assembleDebug
           fi
 
-      - name: Upload TV Box APK artifact
+      - name: Upload TV Box Legacy APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexa-tv-android-tvbox-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
+          name: nexa-tv-android-tvbox-legacy-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
           path: android/app/build/outputs/apk/**/*.apk
           retention-days: 30
 
   build-mobile:
-    name: Build Mobile APK (Android 6+)
+    name: Build Mobile APK (Android 7+)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -132,9 +132,67 @@ jobs:
           path: android-mobile/app/build/outputs/apk/**/*.apk
           retention-days: 30
 
+  build-tv-modern:
+    name: Build Google TV / Android TV Modern APK (Android 9+)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci --include=dev
+
+      - name: Build Android TV Modern (standard)
+        run: npm run build:android:mobile
+        env:
+          VITE_API_BASE_URL: https://nexa-tv.onrender.com
+
+      - name: Capacitor Sync Android (TV Modern)
+        run: node scripts/sync-tv-modern.mjs
+
+      - name: Decode Keystore (TV Modern)
+        if: env.ANDROID_KEYSTORE != ''
+        run: |
+          echo "$ANDROID_KEYSTORE" | base64 --decode > android-tv-modern/keystore.jks
+          cat > android-tv-modern/keystore.properties << EOF
+          storeFile=keystore.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+
+      - name: Build APK (TV Modern)
+        run: |
+          cd android-tv-modern
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
+
+      - name: Upload TV Modern APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-android-tv-modern-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
+          path: android-tv-modern/app/build/outputs/apk/**/*.apk
+          retention-days: 30
+
   release:
     name: Create Release (on tag)
-    needs: [build-tvbox, build-mobile]
+    needs: [build-tvbox-legacy, build-mobile, build-tv-modern]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -142,11 +200,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download TV Box APK
+      - name: Download TV Box Legacy APK
         uses: actions/download-artifact@v4
         with:
-          name: nexa-tv-android-tvbox-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
-          path: artifacts/tvbox
+          name: nexa-tv-android-tvbox-legacy-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
+          path: artifacts/tvbox-legacy
 
       - name: Download Mobile APK
         uses: actions/download-artifact@v4
@@ -154,31 +212,51 @@ jobs:
           name: nexa-tv-android-mobile-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
           path: artifacts/mobile
 
+      - name: Download TV Modern APK
+        uses: actions/download-artifact@v4
+        with:
+          name: nexa-tv-android-tv-modern-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
+          path: artifacts/tv-modern
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/tvbox/*.apk
+            artifacts/tvbox-legacy/*.apk
             artifacts/mobile/*.apk
+            artifacts/tv-modern/*.apk
           name: NEXA TV Android APKs ${{ github.ref_name }}
           body: |
-            ## NEXA TV Android APKs
+            ## NEXA TV Android APKs (3 Variants)
             
-            ### 📺 TV Box / Android TV
-            - minSdkVersion: 23 (Android 6.0 Marshmallow)
+            ### 📺 TV Box Legacy (Android 6+)
+            - **minSdkVersion: 23** (Android 6.0 Marshmallow)
             - targetSdkVersion: 35
             - **Leanback Launcher** - aparece na home da TV
             - Navegação espacial (D-pad/controle remoto)
-            - Build legacy com polyfills para WebViews antigas (Android 6-9)
+            - **Build legacy** com polyfills para WebViews antigas (Android 6-9)
+            - Package: `com.nexatv.app`
             
-            ### 📱 Mobile / Smartphone
-            - minSdkVersion: 23 (Android 6.0 Marshmallow)
+            ### 📱 Mobile / Smartphone (Android 7+)
+            - **minSdkVersion: 24** (Android 7.0 Nougat)
             - targetSdkVersion: 35
             - Launcher padrão mobile
-            - Build padrão (sem polyfills legacy)
+            - **Build padrão** (sem polyfills legacy)
             - Otimizado para toque
+            - Package: `com.nexatv.app.mobile`
             
-            ${{ env.ANDROID_KEYSTORE != '' && '✅ **Assinado para Play Store / distribuição**' || '⚠️ **Debug - apenas para testes**' }}
+            ### 🎮 Google TV / Android TV Modern (Android 9+)
+            - **minSdkVersion: 28** (Android 9.0 Pie)
+            - targetSdkVersion: 35
+            - **Leanback Launcher** - aparece na home da TV
+            - Navegação espacial (D-pad/controle remoto)
+            - **Build moderno** (sem polyfills, APIs nativas)
+            - Suporte a Android 10/11/12/13/14/15+
+            - Package: `com.nexatv.app.tv`
+            
+            ---
+            
+            ${{ env.ANDROID_KEYSTORE != '' && '✅ **Todos assinados para Play Store / distribuição**' || '⚠️ **Debug - apenas para testes locais**' }}
 
           draft: false
           prerelease: false
