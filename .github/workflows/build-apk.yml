@@ -1,0 +1,71 @@
+name: Build Android TV APK
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build APK (Android 6+ TV/TV Box)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci --include=dev
+
+      - name: Build Android (legacy for Android 6+)
+        run: npm run build:android
+        env:
+          VITE_API_BASE_URL: https://nexa-tv.onrender.com
+
+      - name: Capacitor Sync Android
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        run: cd android && ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexa-tv-android-tvbox-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Create Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+          name: NEXA TV Android TV APK ${{ github.ref_name }}
+          body: |
+            APK para Android TV / TV Box (Android 6.0+ / API 23+)
+            
+            - minSdkVersion: 23 (Android 6.0 Marshmallow)
+            - targetSdkVersion: 35
+            - Supports Leanback launcher (TV home screen)
+            - Spatial navigation (D-pad/remote control)
+            - Legacy build with polyfills for older WebViews
+
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
