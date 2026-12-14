@@ -14,6 +14,12 @@ jobs:
     name: Build iOS IPA
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      VITE_API_BASE_URL: https://nexa-tv.onrender.com
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,7 +42,7 @@ jobs:
       - name: Build iOS
         run: npm run build:ios
         env:
-          VITE_API_BASE_URL: https://nexa-tv.onrender.com
+          VITE_API_BASE_URL: ${{ env.VITE_API_BASE_URL }}
 
       - name: Capacitor Sync iOS
         run: npx cap sync ios
@@ -44,19 +50,78 @@ jobs:
       - name: Install CocoaPods
         run: cd ios/App && pod install --repo-update
 
-      - name: Build IPA (Debug)
+      - name: Import Certificate
+        if: env.APPLE_CERTIFICATE != ''
+        run: |
+          echo "$APPLE_CERTIFICATE" | base64 --decode > Certificates.p12
+          security create-keychain -p "" build.keychain
+          security import Certificates.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" build.keychain
+          security list-keychains -s build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "" build.keychain
+
+      - name: Install Provisioning Profile
+        if: env.APPLE_PROVISIONING_PROFILE != ''
+        run: |
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "$APPLE_PROVISIONING_PROFILE" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/Profile.mobileprovision
+
+      - name: Prepare exportOptions.plist
+        if: env.APPLE_TEAM_ID != '' && env.APPLE_PROVISIONING_PROFILE != ''
+        run: |
+          PROFILE_NAME=$(security cms -D -i ~/Library/MobileDevice/Provisioning\ Profiles/Profile.mobileprovision 2>/dev/null | plutil -extract Name raw - 2>/dev/null || echo "NEXA TV Profile")
+          PROFILE_UUID=$(security cms -D -i ~/Library/MobileDevice/Provisioning\ Profiles/Profile.mobileprovision 2>/dev/null | plutil -extract UUID raw - 2>/dev/null || echo "")
+          cat > ios/App/exportOptions.plist << EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>method</key>
+              <string>development</string>
+              <key>teamID</key>
+              <string>${{ env.APPLE_TEAM_ID }}</string>
+              <key>compileBitcode</key>
+              <false/>
+              <key>signingStyle</key>
+              <string>manual</string>
+              <key>signingCertificate</key>
+              <string>iPhone Distribution</string>
+              <key>provisioningProfiles</key>
+              <dict>
+                  <key>com.nexatv.app</key>
+                  <string>$PROFILE_NAME</string>
+              </dict>
+          </dict>
+          </plist>
+          EOF
+
+      - name: Build IPA (Release)
         run: |
           cd ios/App
-          xcodebuild -workspace App.xcworkspace \
-            -scheme App \
-            -configuration Debug \
-            -destination generic/platform=iOS \
-            -archivePath build/App.xcarchive \
-            archive \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            PROVISIONING_PROFILE=""
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_PROVISIONING_PROFILE" ]; then
+            xcodebuild -workspace App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -destination generic/platform=iOS \
+              -archivePath build/App.xcarchive \
+              archive \
+              CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY="iPhone Distribution" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+              DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
+          else
+            xcodebuild -workspace App.xcworkspace \
+              -scheme App \
+              -configuration Debug \
+              -destination generic/platform=iOS \
+              -archivePath build/App.xcarchive \
+              archive \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              PROVISIONING_PROFILE=""
+          fi
 
       - name: Export IPA
         run: |
@@ -69,7 +134,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexa-tv-ios-debug
+          name: nexa-tv-ios-${{ env.APPLE_TEAM_ID != '' && 'release' || 'debug' }}
           path: ios/App/build/ipa/App.ipa
           retention-days: 30
 
@@ -89,12 +154,12 @@ jobs:
             - Camera access for QR code scanning
             - File sharing enabled for M3U import
             
-            **Instalação via TestFlight ou Xcode**
+            ${{ env.APPLE_TEAM_ID != '' && '✅ **Assinado para instalação no dispositivo (Development/Ad-Hoc)**' || '⚠️ **Build não assinado - apenas para simulador ou Xcode**' }}
             
-            Para instalar no dispositivo:
+            **Instalação:**
             1. Baixe o `.ipa`
-            2. Arraste para o Xcode > Devices
-            3. Ou use TestFlight/App Store Connect
+            2. Arraste para o Xcode > Devices (ou use Apple Configurator 2)
+            3. Para TestFlight: use method "app-store" no exportOptions.plist
 
           draft: false
           prerelease: false
