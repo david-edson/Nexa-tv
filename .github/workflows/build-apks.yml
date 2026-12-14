@@ -2,7 +2,7 @@ name: Build APKs (Mobile + TV Modern)
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
     tags: ['v*']
   workflow_dispatch:
     inputs:

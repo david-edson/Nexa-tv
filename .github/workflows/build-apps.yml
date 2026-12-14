@@ -2,7 +2,7 @@ name: Build Android, Windows, and iOS apps
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
   workflow_dispatch:
 
 permissions:

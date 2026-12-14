@@ -1,8 +1,8 @@
-name: Build Debug APKs (on push to main)
+name: Build Debug APKs (on push to main or master)
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
   workflow_dispatch:
     inputs:
       api_base_url:
