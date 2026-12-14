@@ -14,6 +14,9 @@ jobs:
     name: Build Windows EXE
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,10 +33,19 @@ jobs:
       - name: Build App
         run: npm run build:app
 
+      - name: Import Windows Certificate
+        if: env.WINDOWS_CERTIFICATE != ''
+        run: |
+          echo "$WINDOWS_CERTIFICATE" | base64 --decode > certificate.pfx
+          echo "WINDOWS_CERTIFICATE_FILE=certificate.pfx" >> $GITHUB_ENV
+          echo "WINDOWS_CERTIFICATE_PASSWORD=$WINDOWS_CERTIFICATE_PASSWORD" >> $GITHUB_ENV
+
       - name: Build Windows Installer
         run: npm run windows:installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          CSC_LINK: ${{ env.WINDOWS_CERTIFICATE_FILE }}
+          CSC_KEY_PASSWORD: ${{ env.WINDOWS_CERTIFICATE_PASSWORD }}
 
       - name: Upload Installer artifact
         uses: actions/upload-artifact@v4
@@ -72,6 +84,8 @@ jobs:
             - `NEXA-TV-Portable-${{ github.ref_name }}-ia32.exe`
             - Sem instalação, execute direto
             - Ideal para USB/pen drive
+            
+            ${{ env.WINDOWS_CERTIFICATE != '' && '✅ **Assinado digitalmente (evita SmartScreen)**' || '⚠️ **Não assinado - Windows pode avisar "Protegido"**' }}
             
             ### Requisitos
             - Windows 10/11 (x64 ou x86)

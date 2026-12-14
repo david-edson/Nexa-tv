@@ -3,10 +3,17 @@ name: Build Android APKs (Mobile + TV Box)
 on:
   push:
     branches: [master, main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: write
+
+env:
+  ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+  ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+  ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+  ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
 jobs:
   build-tvbox:
@@ -40,14 +47,31 @@ jobs:
       - name: Capacitor Sync Android (TV)
         run: npx cap sync android
 
-      - name: Build Debug APK (TV Box)
-        run: cd android && ./gradlew assembleDebug
+      - name: Decode Keystore (TV)
+        if: env.ANDROID_KEYSTORE != ''
+        run: |
+          echo "$ANDROID_KEYSTORE" | base64 --decode > android/keystore.jks
+          cat > android/keystore.properties << EOF
+          storeFile=keystore.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+
+      - name: Build APK (TV Box)
+        run: |
+          cd android
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
 
       - name: Upload TV Box APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexa-tv-android-tvbox-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: nexa-tv-android-tvbox-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
+          path: android/app/build/outputs/apk/**/*.apk
           retention-days: 30
 
   build-mobile:
@@ -81,14 +105,31 @@ jobs:
       - name: Capacitor Sync Android (Mobile)
         run: node scripts/sync-mobile.mjs
 
-      - name: Build Debug APK (Mobile)
-        run: cd android-mobile && ./gradlew assembleDebug
+      - name: Decode Keystore (Mobile)
+        if: env.ANDROID_KEYSTORE != ''
+        run: |
+          echo "$ANDROID_KEYSTORE" | base64 --decode > android-mobile/keystore.jks
+          cat > android-mobile/keystore.properties << EOF
+          storeFile=keystore.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+
+      - name: Build APK (Mobile)
+        run: |
+          cd android-mobile
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
 
       - name: Upload Mobile APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexa-tv-android-mobile-debug
-          path: android-mobile/app/build/outputs/apk/debug/app-debug.apk
+          name: nexa-tv-android-mobile-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
+          path: android-mobile/app/build/outputs/apk/**/*.apk
           retention-days: 30
 
   release:
@@ -104,38 +145,40 @@ jobs:
       - name: Download TV Box APK
         uses: actions/download-artifact@v4
         with:
-          name: nexa-tv-android-tvbox-debug
+          name: nexa-tv-android-tvbox-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
           path: artifacts/tvbox
 
       - name: Download Mobile APK
         uses: actions/download-artifact@v4
         with:
-          name: nexa-tv-android-mobile-debug
+          name: nexa-tv-android-mobile-${{ env.ANDROID_KEYSTORE != '' && 'release' || 'debug' }}
           path: artifacts/mobile
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            artifacts/tvbox/app-debug.apk
-            artifacts/mobile/app-debug.apk
+            artifacts/tvbox/*.apk
+            artifacts/mobile/*.apk
           name: NEXA TV Android APKs ${{ github.ref_name }}
           body: |
             ## NEXA TV Android APKs
             
-            ### 📺 TV Box / Android TV (nexa-tv-android-tvbox-debug.apk)
+            ### 📺 TV Box / Android TV
             - minSdkVersion: 23 (Android 6.0 Marshmallow)
             - targetSdkVersion: 35
             - **Leanback Launcher** - aparece na home da TV
             - Navegação espacial (D-pad/controle remoto)
             - Build legacy com polyfills para WebViews antigas (Android 6-9)
             
-            ### 📱 Mobile / Smartphone (nexa-tv-android-mobile-debug.apk)
+            ### 📱 Mobile / Smartphone
             - minSdkVersion: 23 (Android 6.0 Marshmallow)
             - targetSdkVersion: 35
             - Launcher padrão mobile
             - Build padrão (sem polyfills legacy)
             - Otimizado para toque
+            
+            ${{ env.ANDROID_KEYSTORE != '' && '✅ **Assinado para Play Store / distribuição**' || '⚠️ **Debug - apenas para testes**' }}
 
           draft: false
           prerelease: false
