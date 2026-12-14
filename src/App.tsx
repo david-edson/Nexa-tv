@@ -1407,7 +1407,14 @@ export default function App({ legacy = false, ipadMode = false }: AppProps) {
                       <div className="playlist-row" key={p.id}>
                         <div className="playlist-symbol"><ListVideo /></div>
                         <div className="playlist-info"><b>{p.name}</b><small>{p.catalogCounts ? p.catalogCounts.live + p.catalogCounts.movie + p.catalogCounts.series : p.items.length} itens · {new Date(p.addedAt).toLocaleDateString('pt-BR')}</small><small className="source-text">{p.source}</small></div>
-                        <button className="icon-btn danger" onClick={() => removePlaylist(p.id)} title="Remover lista"><Trash2 size={18} /></button>
+                        <div className="playlist-actions">
+                          {p.sessionId && (
+                            <button className="icon-btn secondary" onClick={() => beginXtreamReconnect(p)} title="Forçar reconexão Xtream (pede senha)">
+                              <RefreshCw size={18} />
+                            </button>
+                          )}
+                          <button className="icon-btn danger" onClick={() => removePlaylist(p.id)} title="Remover lista"><Trash2 size={18} /></button>
+                        </div>
                       </div>
                     ))}
                   </div>
