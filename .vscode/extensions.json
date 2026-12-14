@@ -1,1 +1,14 @@
-{ "recommendations": ["dbaeumer.vscode-eslint", "esbenp.prettier-vscode"] }
+{
+  "recommendations": [
+    "ms-android-studio.android-emulator",
+    "ms-vscode.vscode-android-environment",
+    "vscode-java.java-extension-pack",
+    "redhat.vscode-xml",
+    "ms-vscode.powershell",
+    "esbenp.prettier-vscode",
+    "dbaeumer.vscode-eslint",
+    "bradlc.vscode-tailwindcss",
+    "formulahendry.auto-rename-tag",
+    "christian-kohler.path-intellisense"
+  ]
+}

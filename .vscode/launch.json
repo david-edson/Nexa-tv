@@ -2,20 +2,78 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "NEXA TV — Backend (debug)",
-      "type": "node",
-      "request": "attach",
-      "address": "127.0.0.1",
-      "port": 9229,
-      "restart": true,
-      "skipFiles": ["<node_internals>/**"]
+      "name": "📱 Mobile Debug (Android 7+)",
+      "type": "android",
+      "request": "launch",
+      "appId": "com.nexatv.app.mobile",
+      "activity": ".MainActivity",
+      "projectRoot": "${workspaceFolder}/android-mobile",
+      "adbPath": "${env:ANDROID_SDK_ROOT}/platform-tools/adb.exe",
+      "emulatorPath": "${env:ANDROID_SDK_ROOT}/emulator/emulator.exe",
+      "avdName": "pixel_7_api_34",
+      "deviceSerial": "",
+      "stopOnEntry": false,
+      "preLaunchTask": "build-mobile-apk"
     },
     {
-      "name": "NEXA TV — Testes do backend",
-      "type": "node",
+      "name": "📺 TV Box Legacy Debug (Android 6+)",
+      "type": "android",
       "request": "launch",
-      "runtimeArgs": ["--test", "scripts/test-server.mjs"],
-      "console": "integratedTerminal"
+      "appId": "com.nexatv.app",
+      "activity": ".MainActivity",
+      "projectRoot": "${workspaceFolder}/android",
+      "adbPath": "${env:ANDROID_SDK_ROOT}/platform-tools/adb.exe",
+      "emulatorPath": "${env:ANDROID_SDK_ROOT}/emulator/emulator.exe",
+      "avdName": "tv_1080p_api_23",
+      "deviceSerial": "",
+      "stopOnEntry": false,
+      "preLaunchTask": "build-tvbox-apk"
+    },
+    {
+      "name": "🎮 TV Modern Debug (Android 9+)",
+      "type": "android",
+      "request": "launch",
+      "appId": "com.nexatv.app.tv",
+      "activity": ".MainActivity",
+      "projectRoot": "${workspaceFolder}/android-tv-modern",
+      "adbPath": "${env:ANDROID_SDK_ROOT}/platform-tools/adb.exe",
+      "emulatorPath": "${env:ANDROID_SDK_ROOT}/emulator/emulator.exe",
+      "avdName": "tv_1080p_api_28",
+      "deviceSerial": "",
+      "stopOnEntry": false,
+      "preLaunchTask": "build-tvmodern-apk"
+    },
+    {
+      "name": "🔧 Attach to Running Mobile",
+      "type": "android",
+      "request": "attach",
+      "appId": "com.nexatv.app.mobile",
+      "projectRoot": "${workspaceFolder}/android-mobile"
+    },
+    {
+      "name": "🔧 Attach to Running TV Box",
+      "type": "android",
+      "request": "attach",
+      "appId": "com.nexatv.app",
+      "projectRoot": "${workspaceFolder}/android"
+    },
+    {
+      "name": "🔧 Attach to Running TV Modern",
+      "type": "android",
+      "request": "attach",
+      "appId": "com.nexatv.app.tv",
+      "projectRoot": "${workspaceFolder}/android-tv-modern"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "🚀 All Emulators (Mobile + TV Box + TV Modern)",
+      "configurations": [
+        "📱 Mobile Debug (Android 7+)",
+        "📺 TV Box Legacy Debug (Android 6+)",
+        "🎮 TV Modern Debug (Android 9+)"
+      ],
+      "stopAll": true
     }
   ]
 }

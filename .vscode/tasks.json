@@ -1,0 +1,118 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build-mobile-apk",
+      "type": "shell",
+      "command": "npm run android:apk:mobile",
+      "group": { "kind": "build", "isDefault": true },
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "build-tvbox-apk",
+      "type": "shell",
+      "command": "npm run android:apk",
+      "group": "build",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "build-tvmodern-apk",
+      "type": "shell",
+      "command": "npm run android:apk:tv-modern",
+      "group": "build",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "install-mobile-apk",
+      "type": "shell",
+      "command": "adb install -r releases/nexa-tv-android6-mobile-debug.apk",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "install-tvbox-apk",
+      "type": "shell",
+      "command": "adb install -r releases/nexa-tv-android6-tvbox-debug.apk",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "install-tvmodern-apk",
+      "type": "shell",
+      "command": "adb install -r releases/nexa-tv-android-tv-modern-debug.apk",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "start-emulator-mobile",
+      "type": "shell",
+      "command": "emulator -avd pixel_7_api_34 -no-snapshot-load",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "start-emulator-tvbox",
+      "type": "shell",
+      "command": "emulator -avd tv_1080p_api_23 -no-snapshot-load",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "start-emulator-tvmodern",
+      "type": "shell",
+      "command": "emulator -avd tv_1080p_api_28 -no-snapshot-load",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "logcat-mobile",
+      "type": "shell",
+      "command": "adb logcat -s NEXA TV:* ReactNativeJS:* chromium:* System.err:* *:E",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "logcat-tv",
+      "type": "shell",
+      "command": "adb logcat -s NEXA TV:* ReactNativeJS:* chromium:* System.err:* *:E",
+      "group": "test",
+      "presentation": { "reveal": "always", "panel": "dedicated" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "build-and-install-mobile",
+      "dependsOn": ["build-mobile-apk", "install-mobile-apk"],
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "build-and-install-tvbox",
+      "dependsOn": ["build-tvbox-apk", "install-tvbox-apk"],
+      "group": "build"
+    },
+    {
+      "label": "build-and-install-tvmodern",
+      "dependsOn": ["build-tvmodern-apk", "install-tvmodern-apk"],
+      "group": "build"
+    },
+    {
+      "label": "build-all-apks",
+      "dependsOn": ["build-mobile-apk", "build-tvbox-apk", "build-tvmodern-apk"],
+      "group": { "kind": "build", "isDefault": true }
+    }
+  ]
+}

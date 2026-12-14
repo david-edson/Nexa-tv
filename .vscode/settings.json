@@ -1,0 +1,46 @@
+{
+  "terminal.integrated.defaultProfile.windows": "PowerShell",
+  "terminal.integrated.profiles.windows": {
+    "PowerShell": {
+      "path": "powershell.exe",
+      "args": ["-NoExit", "-Command", "& { Import-Module $env:USERPROFILE\\Documents\\WindowsPowerShell\\Modules\\Android\\Android.psm1 2>$null }"]
+    }
+  },
+  "android.emulatorPath": "${env:ANDROID_SDK_ROOT}\\emulator\\emulator.exe",
+  "android.adbPath": "${env:ANDROID_SDK_ROOT}\\platform-tools\\adb.exe",
+  "android.sdkPath": "${env:ANDROID_SDK_ROOT}",
+  "files.associations": {
+    "*.gradle": "groovy",
+    "*.mjs": "javascript"
+  },
+  "editor.formatOnSave": true,
+  "editor.defaultFormatter": "esbenp.prettier-vscode",
+  "[typescript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[typescriptreact]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[javascript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "[json]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode"
+  },
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/dist": true,
+    "**/build": true,
+    "**/.gradle": true,
+    "**/release": true,
+    "**/*.apk": true
+  },
+  "files.watcherExclude": {
+    "**/node_modules/**": true,
+    "**/dist/**": true,
+    "**/build/**": true,
+    "**/.gradle/**": true
+  },
+  "task.autoDetect": "on",
+  "debug.javascript.autoAttachFilter": "onlyWithFlag"
+}
