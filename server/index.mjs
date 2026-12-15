@@ -56,7 +56,7 @@ const httpsAgent = new https.Agent({ rejectUnauthorized: STRICT_TLS, keepAlive: 
 const httpAgent = new http.Agent({ keepAlive: true })
 
 class ApiError extends Error {
-  constructor(message, status = 400) { super(message); this.status = status }
+  constructor(message, status = 400, code = undefined) { super(message); this.status = status; this.code = code }
 }
 
 // ───────────────────────── Sessões Xtream ─────────────────────────
@@ -191,7 +191,7 @@ function describeNetError(err) {
   return err && err.message ? err.message : 'Falha ao falar com o provedor.'
 }
 
-function openUpstream(targetUrl, { headers = {}, redirects = MAX_REDIRECTS, timeoutMs = 30000 } = {}) {
+function openUpstream(targetUrl, { headers = {}, redirects = MAX_REDIRECTS, timeoutMs = 30000, agent = undefined } = {}) {
   return new Promise((resolve, reject) => {
     let parsed
     try { parsed = new URL(targetUrl) } catch { return reject(new ApiError('URL inválida.')) }
@@ -199,7 +199,7 @@ function openUpstream(targetUrl, { headers = {}, redirects = MAX_REDIRECTS, time
     const isHttps = parsed.protocol === 'https:'
     const req = (isHttps ? https : http).get(parsed, {
       headers: { 'User-Agent': IPTV_USER_AGENT, Accept: '*/*', ...headers },
-      agent: isHttps ? httpsAgent : httpAgent,
+      agent: agent === undefined ? (isHttps ? httpsAgent : httpAgent) : agent,
       timeout: timeoutMs
     }, res => {
       const code = res.statusCode || 0
@@ -208,38 +208,48 @@ function openUpstream(targetUrl, { headers = {}, redirects = MAX_REDIRECTS, time
         if (redirects <= 0) return reject(new ApiError('Muitos redirecionamentos do provedor.', 502))
         let next
         try { next = new URL(res.headers.location, parsed).toString() } catch { return reject(new ApiError('Redirecionamento inválido.', 502)) }
-        return openUpstream(next, { headers, redirects: redirects - 1, timeoutMs }).then(resolve, reject)
+        return openUpstream(next, { headers, redirects: redirects - 1, timeoutMs, agent }).then(resolve, reject)
       }
       req.setTimeout(0) // timeout só vale para conectar; transmissões longas não podem expirar
       resolve({ res, finalUrl: parsed.toString() })
     })
     req.on('timeout', () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })))
-    req.on('error', err => reject(new ApiError(describeNetError(err), 502)))
+    req.on('error', err => reject(new ApiError(describeNetError(err), 502, err.code)))
   })
 }
 
-async function requestText(url, { timeoutMs = 60000, maxBytes = MAX_API_BYTES, headers = {}, connectTimeoutMs = 30000 } = {}) {
-  const { res } = await openUpstream(url, { headers: { Accept: 'application/json, text/plain, */*', 'Accept-Encoding': 'gzip', ...headers }, timeoutMs: connectTimeoutMs })
-  if ((res.statusCode || 0) >= 400) { res.resume(); throw new ApiError(`Provedor respondeu HTTP ${res.statusCode}.`, 502) }
-  let stream = res
-  if (/gzip/i.test(String(res.headers['content-encoding'] || ''))) {
-    stream = zlib.createGunzip()
-    pipeline(res, stream, () => {})
-  }
-  const timer = setTimeout(() => res.destroy(new Error('Tempo esgotado ao baixar dados do provedor.')), timeoutMs)
-  const chunks = []
-  let size = 0
+async function requestText(url, options = {}, attempt = 0) {
+  const { timeoutMs = 60000, maxBytes = MAX_API_BYTES, headers = {}, connectTimeoutMs = 30000 } = options
+  let res
+  let timer
   try {
+    ;({ res } = await openUpstream(url, {
+      headers: { Accept: 'application/json, text/plain, */*', 'Accept-Encoding': 'gzip', ...headers },
+      timeoutMs: connectTimeoutMs,
+      // After a reset, bypass pooled sockets in case the provider closed a keep-alive connection.
+      agent: attempt > 0 ? false : undefined
+    }))
+    if ((res.statusCode || 0) >= 400) { res.resume(); throw new ApiError(`Provedor respondeu HTTP ${res.statusCode}.`, 502) }
+    let stream = res
+    if (/gzip/i.test(String(res.headers['content-encoding'] || ''))) {
+      stream = zlib.createGunzip()
+      pipeline(res, stream, () => {})
+    }
+    timer = setTimeout(() => res.destroy(Object.assign(new Error('Tempo esgotado ao baixar dados do provedor.'), { code: 'ETIMEDOUT' })), timeoutMs)
+    const chunks = []
+    let size = 0
     for await (const c of stream) {
       size += c.length
       if (size > maxBytes) { res.destroy(); throw new ApiError('Resposta do provedor grande demais.', 502) }
       chunks.push(c)
     }
-  } catch (e) {
-    if (e instanceof ApiError) throw e
-    throw new ApiError(describeNetError(e), 502)
+    return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')
+  } catch (error) {
+    if (res && !res.destroyed) res.destroy()
+    if (error.code === 'ECONNRESET' && attempt < 2) return requestText(url, options, attempt + 1)
+    if (error instanceof ApiError) throw error
+    throw new ApiError(describeNetError(error), 502, error.code)
   } finally { clearTimeout(timer) }
-  return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '')
 }
 
 async function xtreamApi(session, action, extraParams = {}, requestOptions = {}) {

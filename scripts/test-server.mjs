@@ -15,6 +15,7 @@ const { server: api } = await import('../server/index.mjs')
 const UA = 'IPTVSmartersPro'
 let provider, providerPort, apiPort, P, A
 let catalogMode = 'normal'
+let resetCount = 0
 
 const liveStreams = [{ stream_id: 1, name: 'Canal Um', category_id: '10', stream_icon: 'http://x/logo.png' }, { stream_id: 2, name: 'Canal Dois (HLS)', category_id: '10' }]
 
@@ -34,6 +35,11 @@ before(async () => {
           res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' }); return res.end(gz)
         }
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(body)
+      }
+      if (catalogMode === 'reset-once' && action === 'get_vod_streams' && resetCount === 0) {
+        resetCount++
+        req.socket.destroy()
+        return
       }
       if (!action) return send(ok ? { user_info: { auth: 1, status: 'Active', exp_date: '1893456000' } } : { user_info: { auth: 0 } })
       if (catalogMode === 'partial' && ['get_vod_streams', 'get_series'].includes(action)) {
@@ -145,6 +151,20 @@ test('connect: catálogo completo, gzip, validade e sessão estável', async () 
   const again = await (await post('/api/xtream/connect', { server: P, username: 'u', password: 'p' })).json()
   assert.equal(again.sessionId, sid, 'reconectar reutiliza a sessão')
   assert.ok(fs.existsSync(path.join(process.env.NEXA_DATA_DIR, 'sessions.json')), 'sessão persistida')
+})
+
+test('connect: recupera uma interrupção transitória na conexão com o provedor', async () => {
+  catalogMode = 'reset-once'
+  resetCount = 0
+  try {
+    const r = await post('/api/xtream/connect', { server: P, username: 'u', password: 'p' })
+    const body = await r.json()
+    assert.equal(r.status, 200)
+    assert.equal(body.liveCount, 2)
+    assert.equal(resetCount, 1)
+  } finally {
+    catalogMode = 'normal'
+  }
 })
 
 test('connect paginado: retorna só metadados e serve páginas filtradas', async () => {
