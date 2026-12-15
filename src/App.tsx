@@ -22,6 +22,8 @@ import ProfileSwitcher from './components/ProfileSwitcher'
 import SupportPage from './components/SupportPage'
 import AddonsPage from './components/AddonsPage'
 import MovieDetails from './components/MovieDetails'
+import UpdateNotifier from './components/UpdateNotifier'
+import ApkUpdateNotifier from './components/ApkUpdateNotifier'
 
 type Page = 'home' | 'live' | 'events' | 'ondemand' | 'radio' | 'favorites' | 'settings' | 'addons' | 'search' | 'support'
 
@@ -1477,6 +1479,8 @@ export default function App({ legacy = false, ipadMode = false }: AppProps) {
           onRemove={removeProfile}
         />
       )}
+          <UpdateNotifier />
+          {!legacy && !ipadMode && <ApkUpdateNotifier />}
         </>
       )}
     </div>

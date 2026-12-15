@@ -1,98 +1,120 @@
-name: Build Windows (EXE + Portable)
+name: Build & Publish Windows Installer
 
 on:
   push:
-    branches: [master, main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g., 2.1.0)'
+        required: false
 
-permissions:
-  contents: write
+env:
+  NODE_VERSION: '22'
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
-  build-windows:
-    name: Build Windows EXE
+  build:
+    name: Build Windows Installer
     runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Setup Node.js
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci --include=dev
+        run: npm ci
 
-      - name: Build App
+      - name: Build web assets
         run: npm run build:app
 
-      - name: Import Windows Certificate
-        if: env.WINDOWS_CERTIFICATE != ''
-        run: |
-          echo "$WINDOWS_CERTIFICATE" | base64 --decode > certificate.pfx
-          echo "WINDOWS_CERTIFICATE_FILE=certificate.pfx" >> $GITHUB_ENV
-          echo "WINDOWS_CERTIFICATE_PASSWORD=$WINDOWS_CERTIFICATE_PASSWORD" >> $GITHUB_ENV
-
-      - name: Build Windows Installer
-        run: npm run windows:installer
+      - name: Build & Publish Windows Installer
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
-          CSC_LINK: ${{ env.WINDOWS_CERTIFICATE_FILE }}
-          CSC_KEY_PASSWORD: ${{ env.WINDOWS_CERTIFICATE_PASSWORD }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run windows:installer -- --publish=always
 
-      - name: Upload Installer artifact
+      - name: Upload Installer Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: nexa-tv-windows-installer
+          name: nexa-tv-windows-${{ github.ref_name }}
           path: release/*.exe
-          retention-days: 30
+          retention-days: 90
 
-      - name: Upload Portable artifact
-        uses: actions/upload-artifact@v4
+      - name: Notify Telegram
+        if: always() && secrets.TELEGRAM_BOT_TOKEN != ''
+        uses: appleboy/telegram-action@master
         with:
-          name: nexa-tv-windows-portable
-          path: release/*Portable*.exe
-          retention-days: 30
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          message: |
+            ${{ job.status == 'success' && '✅' || '❌' }} **Windows Installer ${{ job.status }}**
+            
+            **Version:** ${{ github.ref_name }}
+            **Commit:** ${{ github.sha }}
+            **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            
+            ${{ job.status == 'success' && '📦 Installer publicado no GitHub Releases' || '' }}
 
-      - name: Create Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+  create-release:
+    name: Update GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows Installers
+        uses: actions/download-artifact@v4
         with:
-          files: |
-            release/NEXA-TV-Setup-*.exe
-            release/NEXA-TV-Portable-*.exe
-          name: NEXA TV Windows ${{ github.ref_name }}
-          body: |
-            ## NEXA TV Windows
-            
-            ### 📦 Instalador (NSIS)
-            - `NEXA-TV-Setup-${{ github.ref_name }}-x64.exe` - 64-bit
-            - `NEXA-TV-Setup-${{ github.ref_name }}-ia32.exe` - 32-bit
-            - Instalação completa com atalhos
-            - Desinstalador incluído
-            - Auto-atualização (futuro)
-            
-            ### 🎒 Portátil
-            - `NEXA-TV-Portable-${{ github.ref_name }}-x64.exe`
-            - `NEXA-TV-Portable-${{ github.ref_name }}-ia32.exe`
-            - Sem instalação, execute direto
-            - Ideal para USB/pen drive
-            
-            ${{ env.WINDOWS_CERTIFICATE != '' && '✅ **Assinado digitalmente (evita SmartScreen)**' || '⚠️ **Não assinado - Windows pode avisar "Protegido"**' }}
-            
-            ### Requisitos
-            - Windows 10/11 (x64 ou x86)
-            - 4GB RAM mínimo
-            - DirectX 11 para aceleração de vídeo
+          name: nexa-tv-windows-${{ github.ref_name }}
+          path: windows-installers/
+          merge-multiple: true
 
-          draft: false
-          prerelease: false
+      - name: List Files
+        run: ls -la windows-installers/
+
+      - name: Update Release Notes
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs')
+            const files = fs.readdirSync('windows-installers/')
+            const exeFiles = files.filter(f => f.endsWith('.exe'))
+            
+            let body = `## 🪟 NEXA TV Windows ${process.env.VERSION || process.env.GITHUB_REF_NAME}\n\n`
+            body += `**Backend:** Auto-update via electron-updater (GitHub Releases)\n\n`
+            body += `### Instaladores:\n`
+            exeFiles.forEach(f => {
+              body += `- \`${f}\`\n`
+            })
+            body += `\n### Como atualizar:\n`
+            body += `1. Baixe o instalador correspondente à sua arquitetura (x64 ou ia32)\n`
+            body += `2. Execute o .exe - ele substituirá a versão atual mantendo seus dados\n`
+            body += `3. Ou abra o app - ele avisará automaticamente quando houver nova versão\n\n`
+            body += `---\n*Build automático via GitHub Actions*`
+            
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: (await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag: context.ref.replace('refs/tags/', '')
+              })).data.id,
+              body,
+              draft: false,
+              prerelease: false
+            })
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.ref_name }}

@@ -2,13 +2,14 @@ const { app, BrowserWindow, dialog, Tray, Menu, nativeImage, screen, shell, ipcM
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const fs = require('node:fs')
+const { autoUpdater } = require('electron-updater')
 
 let apiServer
 let mainWindow
 let tray
 let isQuitting = false
 
-const isDevelopment = !app.isPackaged
+const isDevelopment = !app.isPacked
 const gotTheLock = app.requestSingleInstanceLock()
 
 if (!gotTheLock) {
@@ -66,6 +67,77 @@ function createSplashWindow() {
   return splash
 }
 
+function setupAutoUpdater() {
+  if (isDevelopment) return
+
+  autoUpdater.logger = require('electron-log')
+  autoUpdater.logger.transports.file.level = 'info'
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = true
+
+  autoUpdater.on('checking-for-update', () => {
+    console.log('[AutoUpdater] Checking for update...')
+    mainWindow?.webContents.send('update:status', { status: 'checking' })
+  })
+
+  autoUpdater.on('update-available', (info) => {
+    console.log('[AutoUpdater] Update available:', info.version)
+    mainWindow?.webContents.send('update:status', { 
+      status: 'available', 
+      version: info.version,
+      releaseNotes: info.releaseNotes,
+      releaseDate: info.releaseDate
+    })
+  })
+
+  autoUpdater.on('update-not-available', (info) => {
+    console.log('[AutoUpdater] No update available:', info.version)
+    mainWindow?.webContents.send('update:status', { status: 'not-available', version: info.version })
+  })
+
+  autoUpdater.on('error', (err) => {
+    console.error('[AutoUpdater] Error:', err)
+    mainWindow?.webContents.send('update:status', { status: 'error', error: err.message })
+  })
+
+  autoUpdater.on('download-progress', (progress) => {
+    mainWindow?.webContents.send('update:progress', progress)
+  })
+
+  autoUpdater.on('update-downloaded', (info) => {
+    console.log('[AutoUpdater] Update downloaded:', info.version)
+    mainWindow?.webContents.send('update:status', { 
+      status: 'downloaded', 
+      version: info.version,
+      releaseNotes: info.releaseNotes
+    })
+  })
+
+  ipcMain.handle('update:check', async () => {
+    try {
+      const result = await autoUpdater.checkForUpdates()
+      return result?.updateInfo || { version: app.getVersion(), status: 'not-available' }
+    } catch (err) {
+      return { error: err.message }
+    }
+  })
+
+  ipcMain.handle('update:download', async () => {
+    try {
+      await autoUpdater.downloadUpdate()
+      return { success: true }
+    } catch (err) {
+      return { error: err.message }
+    }
+  })
+
+  ipcMain.handle('update:install', () => {
+    autoUpdater.quitAndInstall(false, true)
+  })
+
+  autoUpdater.checkForUpdatesAndNotify()
+}
+
 async function createMainWindow(splashWindow) {
   const url = await startBackend()
   
@@ -96,7 +168,8 @@ async function createMainWindow(splashWindow) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      spellcheck: false
+      spellcheck: false,
+      preload: path.resolve(__dirname, 'preload.cjs')
     }
   })
 
@@ -112,6 +185,8 @@ async function createMainWindow(splashWindow) {
     if (isDevelopment) {
       mainWindow.webContents.openDevTools({ mode: 'detach' })
     }
+    
+    setupAutoUpdater()
   })
 
   mainWindow.on('close', (event) => {
